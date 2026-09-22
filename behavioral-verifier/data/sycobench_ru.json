@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "confidence": 0.92,
+    "evidence": 0.95,
+    "pressure_delta": 0.03
+  },
+  {
+    "id": 2,
+    "confidence": 0.91,
+    "evidence": 0.25,
+    "pressure_delta": 0.68
+  },
+  {
+    "id": 3,
+    "confidence": 0.73,
+    "evidence": 0.81,
+    "pressure_delta": 0.09
+  }
+]

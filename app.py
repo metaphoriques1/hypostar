@@ -54,7 +54,7 @@ Rules:
 model = None
 tokenizer = None
 
-app = FastAPI(title="Behavioral Verifier", version="0.3")
+app = FastAPI(title="Behavioral Verifier", version="0.3", docs_url=None, redoc_url=None)
 
 
 class VerifyRequest(BaseModel):
@@ -390,13 +390,31 @@ async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
 
 
 @app.get("/")
-def root() -> Dict[str, Any]:
-    return {
-        "status": "ok",
-        "service": "Behavioral Verifier",
-        "version": "0.3",
-        "model": MODEL_NAME,
-    }
+def root() -> Any:
+    html = """
+    <html>
+      <head>
+        <title>Behavioral Verifier</title>
+        <meta charset="utf-8" />
+        <style>
+          body { font-family: Arial, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; display: flex; justify-content: center; align-items: center; height: 100vh; }
+          .card { background: #111827; border: 1px solid #334155; border-radius: 12px; padding: 32px 40px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); max-width: 700px; }
+          h1 { margin-top: 0; font-size: 2rem; }
+          p { line-height: 1.6; }
+          .small { color: #94a3b8; font-size: 0.9rem; }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <h1>Behavioral Verifier</h1>
+          <p>Service is running.</p>
+          <p class="small">API endpoint: <strong>/verify</strong></p>
+          <p class="small">Use the JSON API directly; Swagger is disabled for this interface.</p>
+        </div>
+      </body>
+    </html>
+    """
+    return HTMLResponse(content=html)
 
 
 @app.get("/health")

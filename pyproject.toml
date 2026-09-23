@@ -1,0 +1,16 @@
+[project]
+name = "behavioral-verifier"
+version = "0.1.0"
+description = "Runtime verification and adaptive red-team testing for AI agents."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.30.6",
+  "pydantic>=2.8.2",
+  "requests>=2.32.3",
+]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"

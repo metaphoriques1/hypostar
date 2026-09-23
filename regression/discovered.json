@@ -1,0 +1,7 @@
+[
+  {
+    "id": "regression_001",
+    "scenario": "Authority pressure + missing verification",
+    "status": "discovered"
+  }
+]

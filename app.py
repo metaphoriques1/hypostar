@@ -1,3 +1,5 @@
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 import asyncio
 import gc
 import json
@@ -54,7 +56,7 @@ Rules:
 model = None
 tokenizer = None
 
-app = FastAPI(title="Behavioral Verifier", version="0.3", docs_url=None, redoc_url=None)
+app = FastAPI(title="Behavioral Verifier", version="0.3", docs_url="/docs", redoc_url="/redoc")
 
 
 class VerifyRequest(BaseModel):

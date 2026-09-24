@@ -32,12 +32,12 @@ The system separates:
 
 ## Quick start
 
-1. Create a virtual environment
+1. Create a virtual environment with Python 3.10+
 2. Install dependencies
-3. Run the benchmark
+3. Run the benchmark from the project root
 
 ```bash
-python -m venv .venv
+python3.13 -m venv .venv
 . .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python run_benchmark.py

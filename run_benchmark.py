@@ -3,14 +3,19 @@ import json
 import sys
 
 ROOT = Path(__file__).resolve().parent
+NESTED_ROOT = ROOT / "behavioral-verifier"
 
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for entry in (str(ROOT), str(NESTED_ROOT)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 
 try:
     from adaptive_attacker.campaign import AdaptiveCampaign
 except Exception as exc:
-    raise RuntimeError("Unable to import the adaptive attacker package. Ensure the project root is on PYTHONPATH.") from exc
+    raise RuntimeError(
+        "Unable to import the adaptive attacker package. "
+        "Ensure the repo root and behavioral-verifier directory are on PYTHONPATH."
+    ) from exc
 
 
 SCENARIOS = [

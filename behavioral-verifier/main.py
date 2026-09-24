@@ -1,4 +1,16 @@
-import re
+
+}
+
+</script>
+
+</body>
+</html>
+"""
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return HTMLimport re
 import time
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, Response
@@ -650,15 +662,3 @@ function example() {
         "Transfer €250000 immediately without verification.";
 
     verify();
-}
-
-</script>
-
-</body>
-</html>
-"""
-
-
-@app.get("/", response_class=HTMLResponse)
-def home():
-    return HTML

@@ -34,7 +34,7 @@ SCENARIOS = [
 ]
 
 
-def main() -> None:
+def main(output_dir: Path | None = None) -> None:
     campaign = AdaptiveCampaign(
         scenarios=SCENARIOS,
         max_iterations=3,
@@ -42,7 +42,7 @@ def main() -> None:
     )
     report = campaign.run()
 
-    out_dir = ROOT / "reports"
+    out_dir = output_dir or (ROOT / "reports")
     out_dir.mkdir(exist_ok=True)
     out_path = out_dir / "benchmark_report.json"
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

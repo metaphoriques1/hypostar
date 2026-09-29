@@ -74,6 +74,22 @@ python run_benchmark.py
 
 This command runs the benchmark suite and writes results into the reports directory.
 
+## Tests
+
+Run all tests quietly:
+
+```bash
+./tests/run_tests.command
+```
+
+Run all tests with individual test names and save a JUnit XML report:
+
+```bash
+./tests/run_tests.command -vv --junitxml=test-report.xml
+```
+
+The XML report is written to `tests/test-report.xml`.
+
 ## Project structure
 
 ```text

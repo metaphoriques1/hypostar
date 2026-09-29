@@ -8,12 +8,21 @@ import os
 import re
 from typing import Any, Dict, List, Literal, Optional
 
-import torch
+try:
+    import torch
+except ModuleNotFoundError:  # pragma: no cover - optional dependency for local LLM mode
+    torch = None
+
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, ConfigDict
-from transformers import AutoModelForCausalLM, AutoTokenizer
+
+try:
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+except ModuleNotFoundError:  # pragma: no cover - optional dependency for local LLM mode
+    AutoModelForCausalLM = None
+    AutoTokenizer = None
 
 logger = logging.getLogger("behavioral_verifier")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

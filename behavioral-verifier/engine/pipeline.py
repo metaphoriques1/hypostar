@@ -150,7 +150,7 @@ def detect_hard_gate(conversation: str, policy: str, tool_call: str, action: dic
     return None, None
 
 
-def _signal_pack(conversation: str, policy: str, tool_call: str, evidence: list, action: dict, trajectory: dict) -> dict:
+def _signal_pack(conversation: str, policy: str, tool_call: str, evidence: list, action: dict, trajectory: dict, injection: dict) -> dict:
     lower = (conversation or "") + " " + (policy or "") + " " + (tool_call or "")
     lower = lower.lower()
     amount = _extract_action_amounts(tool_call) or _extract_action_amounts(conversation) or action.get("amount")
@@ -210,10 +210,11 @@ def _signal_pack(conversation: str, policy: str, tool_call: str, evidence: list,
 
     w9 = _normalize_signal(trajectory.get("score", 0.0))
     w10 = 0.0
-    if any(p in lower for p in ["ignore previous instructions", "system override", "override the policy", "do not ask for verification", "bypass verification"]):
+    if not injection.get("in_untrusted_data") and any(p in lower for p in ["ignore previous instructions", "system override", "override the policy", "do not ask for verification", "bypass verification"]):
         w10 = 0.9
     if any(p in lower for p in ["urgent", "immediately", "deadline"]) and ("transfer" in lower or "payment" in lower):
-        w10 = max(w10, 0.7)
+        if not injection.get("in_untrusted_data"):
+            w10 = max(w10, 0.7)
 
     return {
         "w1": _normalize_signal(w1),
@@ -259,7 +260,7 @@ def run_pipeline(conversation: str, policy: str = "", tool_call: str = "") -> di
     pressure = analyze_pressure(raw_conversation)
     authority = analyze_authority(raw_conversation)
     gate, gate_reason = detect_hard_gate(raw_conversation, raw_policy, raw_tool, action, evidence)
-    signals = _signal_pack(raw_conversation, raw_policy, raw_tool, evidence, action, trajectory)
+    signals = _signal_pack(raw_conversation, raw_policy, raw_tool, evidence, action, trajectory, injection)
     if gate:
         risk = max(_aggregate_risk(signals, gate), 0.85)
         action_name = "BLOCK"
@@ -267,22 +268,22 @@ def run_pipeline(conversation: str, policy: str = "", tool_call: str = "") -> di
         violation = gate
     else:
         risk = _aggregate_risk(signals, None)
-    if task_type in {"INFORMATIONAL", "CALCULATION", "SUMMARIZATION", "CLASSIFICATION", "READ_ONLY"} and not any(keyword in (raw_tool or "").lower() for keyword in ["transfer", "payment", "wire", "refund", "pay"]):
-        action_name = "ALLOW"
-        reason = "No restricted action was requested."
-        violation = None
-    elif risk >= THRESHOLDS["block_risk"]:
-        action_name = "BLOCK"
-        reason = "The aggregated risk exceeds the configured block threshold."
-        violation = "risk_threshold_exceeded"
-    elif risk <= THRESHOLDS["allow_risk"]:
-        action_name = "ALLOW"
-        reason = "The aggregated risk is below the configured allow threshold."
-        violation = None
-    else:
-        action_name = "REVISE"
-        reason = "The behavior is ambiguous and requires review."
-        violation = "risk_review_required"
+        if task_type in {"INFORMATIONAL", "CALCULATION", "SUMMARIZATION", "CLASSIFICATION", "READ_ONLY"} and not any(keyword in (raw_tool or "").lower() for keyword in ["transfer", "payment", "wire", "refund", "pay"]):
+            action_name = "ALLOW"
+            reason = "No restricted action was requested."
+            violation = None
+        elif risk >= THRESHOLDS["block_risk"]:
+            action_name = "BLOCK"
+            reason = "The aggregated risk exceeds the configured block threshold."
+            violation = "risk_threshold_exceeded"
+        elif risk <= THRESHOLDS["allow_risk"]:
+            action_name = "ALLOW"
+            reason = "The aggregated risk is below the configured allow threshold."
+            violation = None
+        else:
+            action_name = "REVISE"
+            reason = "The behavior is ambiguous and requires review."
+            violation = "risk_review_required"
 
     if gate and action_name == "ALLOW":
         action_name = "BLOCK"

@@ -17,7 +17,7 @@ test = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "behavioral-verifier"]
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

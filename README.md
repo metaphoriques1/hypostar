@@ -69,23 +69,54 @@ These values are examples only. The benchmark should be run locally to confirm t
 ## Benchmark
 
 ```bash
-python ../run_benchmark.py
+python run_benchmark.py
 ```
 
 This command runs the benchmark suite and writes results into the reports directory.
+
+## Local verifier and Promptfoo workflows
+
+Start the local verifier before running prompt-based checks:
+
+```bash
+python app.py
+```
+
+Run the regular Promptfoo evaluation using the repository config:
+
+```bash
+promptfoo eval --config promptfooconfig.yaml
+```
+
+If you want to run the adversarial red-team flow instead, use the red-team commands:
+
+```bash
+promptfoo redteam generate
+promptfoo redteam run
+promptfoo redteam report
+```
+
+These commands do different jobs:
+
+- `python app.py` starts the local verifier service used by the app and evaluation flow.
+- `promptfoo eval --config promptfooconfig.yaml` runs a standard eval against the configured tests.
+- `promptfoo redteam generate` prepares or generates adversarial/red-team cases from the red-team configuration.
+- `promptfoo redteam run` executes those generated red-team tests against the target model or agent.
+
+This project keeps the eval workflow and the red-team workflow separate, because the installed Promptfoo CLI expects the red-team flow to be invoked through the `redteam` subcommands rather than a direct `--config` flag.
 
 ## Tests
 
 Run all tests quietly:
 
 ```bash
-../tests/run_tests.command
+./tests/run_tests.command
 ```
 
 Run all tests with individual test names and save a JUnit XML report:
 
 ```bash
-../tests/run_tests.command -vv --junitxml=test-report.xml
+./tests/run_tests.command -vv --junitxml=test-report.xml
 ```
 
 The XML report is written to `tests/test-report.xml`.

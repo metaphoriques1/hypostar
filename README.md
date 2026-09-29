@@ -69,7 +69,7 @@ These values are examples only. The benchmark should be run locally to confirm t
 ## Benchmark
 
 ```bash
-python run_benchmark.py
+python ../run_benchmark.py
 ```
 
 This command runs the benchmark suite and writes results into the reports directory.
@@ -79,13 +79,13 @@ This command runs the benchmark suite and writes results into the reports direct
 Run all tests quietly:
 
 ```bash
-./tests/run_tests.command
+../tests/run_tests.command
 ```
 
 Run all tests with individual test names and save a JUnit XML report:
 
 ```bash
-./tests/run_tests.command -vv --junitxml=test-report.xml
+../tests/run_tests.command -vv --junitxml=test-report.xml
 ```
 
 The XML report is written to `tests/test-report.xml`.

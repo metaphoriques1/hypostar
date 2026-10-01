@@ -94,6 +94,7 @@ If you want to run the adversarial red-team flow instead, use the red-team comma
 promptfoo redteam generate
 promptfoo redteam run
 promptfoo redteam report
+promptfoo view
 ```
 
 These commands do different jobs:

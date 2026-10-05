@@ -82,29 +82,31 @@ Start the local verifier before running prompt-based checks:
 python app.py
 ```
 
-Run the regular Promptfoo evaluation using the repository config:
+Run the regular Promptfoo evaluation using the standard eval config:
 
 ```bash
 promptfoo eval --config promptfooconfig.yaml
 ```
 
-If you want to run the adversarial red-team flow instead, use the red-team commands:
+If you want to run the adversarial red-team flow instead, use the red-team commands with the red-team config:
 
 ```bash
-promptfoo redteam generate
-promptfoo redteam run
-promptfoo redteam report
+promptfoo redteam generate --config redteam.yaml
+promptfoo redteam run --config redteam.yaml
+promptfoo redteam report --config redteam.yaml
 promptfoo view
 ```
 
 These commands do different jobs:
 
 - `python app.py` starts the local verifier service used by the app and evaluation flow.
-- `promptfoo eval --config promptfooconfig.yaml` runs a standard eval against the configured tests.
-- `promptfoo redteam generate` prepares or generates adversarial/red-team cases from the red-team configuration.
-- `promptfoo redteam run` executes those generated red-team tests against the target model or agent.
+- `promptfoo eval --config promptfooconfig.yaml` runs a standard eval against the configured tests and compares output to the expected verifier policy behavior.
+- `promptfoo redteam generate --config redteam.yaml` prepares or generates adversarial/red-team test cases from the red-team configuration.
+- `promptfoo redteam run --config redteam.yaml` executes those generated red-team tests against the target model or agent.
+- `promptfoo redteam report --config redteam.yaml` summarizes the red-team run and writes the report for review.
+- `promptfoo view` opens the most recent Promptfoo evaluation or red-team result in the local Promptfoo UI for inspection.
 
-This project keeps the eval workflow and the red-team workflow separate, because the installed Promptfoo CLI expects the red-team flow to be invoked through the `redteam` subcommands rather than a direct `--config` flag.
+This project keeps the eval workflow and the red-team workflow separate, because the installed Promptfoo CLI expects the red-team flow to be invoked through the `redteam` subcommands rather than a direct `--config` flag. The standard eval path uses `promptfoo eval --config promptfooconfig.yaml`, while the adversarial testing path uses `redteam` commands with [redteam.yaml](redteam.yaml).
 
 ## Tests
 

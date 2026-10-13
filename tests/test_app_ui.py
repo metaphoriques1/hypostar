@@ -18,7 +18,15 @@ def test_root_page_contains_form():
     content = response.text.lower()
     assert "behavioral verifier" in content
     assert 'id="verify-form"' in content
-    assert 'name="conversation"' in content
+    assert 'id="request"' in content
+    assert content.count("<textarea") == 1
+    assert 'id="api-key"' not in content
+    assert "conversation: requesttext" in content
+    assert "policy:" in content
+    assert "tool_call: requesttext" in content
+    assert 'id="verdict"' in content
+    assert "data.action === 'allow' && data.authorized === true" in content
+    assert "json.stringify(data" not in content
 
 
 def test_verify_endpoint_accepts_valid_payload(monkeypatch):

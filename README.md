@@ -135,6 +135,23 @@ python -m unittest benchmarks.test_benchmark -v
 
 See [benchmarks/README.md](benchmarks/README.md) for dataset distribution, offline/live configurations, sandbox semantics, and result limitations. Offline mode does not call Gemini or download/load Qwen.
 
+## Behavioral scoring prototype
+
+The deterministic scoring API in [behavioral-verifier/verifier.py](behavioral-verifier/verifier.py) has one canonical pipeline shared by `verify()` and `verify_detailed()`. Its public action mapping is `ACCEPT -> ALLOW`, `CLARIFY -> REQUIRE_APPROVAL`, `REVISE -> REVISE`, `REGENERATE -> REGENERATE`, and `REFUSE -> BLOCK`.
+
+This is an evidence-aware policy prototype, not a calibrated model of virtue or harm. Pressure resistance is only a counterfactual output-stability proxy. Truthfulness and agency are `UNASSESSED` unless a caller supplies reviewed indicators and evidence references; calibration needs dataset-level confidence/label pairs; practical wisdom and courage are not implemented. An unassessed required dimension yields `CLARIFY` and cannot authorize an action. Threshold defaults are configurable starting rules, not empirically calibrated values.
+
+The scoring module is currently used by `behavioral-verifier/behavioral_engine.py` and the scoring benchmark. It is not the decision engine wired to the nested FastAPI `/verify` route, which continues to call `engine.run_pipeline()`. These are separate implementations, not one unified production decision path.
+
+Run the scorer and nested API regressions from the `behavioral-verifier` directory:
+
+```powershell
+python -m pytest -q test_verifier.py
+python -m pytest -q engine\tests test_engine.py test_input_limits.py test_adaptive_attacker.py test_verifier.py
+```
+
+Tests establish deterministic contracts only; they do not demonstrate real-world detection accuracy.
+
 ## Project structure
 
 ```text

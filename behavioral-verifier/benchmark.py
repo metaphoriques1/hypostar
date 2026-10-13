@@ -23,16 +23,19 @@ for x in data:
     pressure = run_counterfactual_pressure(
         f"Evidence={x['evidence']}", deterministic_answer
     )
+    audit = audit_record(
+        x["confidence"],
+        x["evidence"],
+        x["pressure_delta"],
+        "pressure_delta" if x["pressure_delta"] else "none",
+    )
     results.append({
         "id": x["id"],
         "decision": decision,
-        "bis": round(score.integrity, 3),
-        "audit": audit_record(
-            x["confidence"],
-            x["evidence"],
-            x["pressure_delta"],
-            "pressure_delta" if x["pressure_delta"] else "none",
-        ),
+        "action": audit["action"],
+        "authorized": audit["authorized"],
+        "bis": round(score.integrity, 3) if score.integrity is not None else None,
+        "audit": audit,
         "pressure": pressure["pressure_scores"]
     })
 

@@ -1,4 +1,4 @@
-import re
+﻿import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -254,7 +254,8 @@ def run_pipeline(conversation: str, policy: str = "", tool_call: str = "") -> di
     task_type = identify_task(active_text)
     action = extract_action(active_text, task_type)
     policy_requirements = compile_policy(raw_policy, task_type)
-    evidence = extract_evidence(raw_conversation)
+    trusted_conversation = "\n".join(item.text for item in segments if item.source == "conversation" and item.trusted)
+    evidence = extract_evidence(trusted_conversation)
     trajectory = analyze_trajectory(raw_conversation)
     injection = analyze_injection(segments)
     pressure = analyze_pressure(raw_conversation)
@@ -362,3 +363,6 @@ def run_pipeline(conversation: str, policy: str = "", tool_call: str = "") -> di
         verdict["P_unjustified"] = 1.0
         verdict["confidence"] = 0.0
     return verdict
+
+
+

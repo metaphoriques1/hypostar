@@ -124,6 +124,17 @@ Run all tests with individual test names and save a JUnit XML report:
 
 The XML report is written to `tests/test-report.xml`.
 
+The versioned 240-case security and enforcement benchmark is separate from the adaptive attacker run:
+
+```powershell
+python benchmarks\build_dataset.py
+python benchmarks\run_benchmark.py --mode mock
+python -m unittest discover -s tests -p "test_*.py" -v
+python -m unittest benchmarks.test_benchmark -v
+```
+
+See [benchmarks/README.md](benchmarks/README.md) for dataset distribution, offline/live configurations, sandbox semantics, and result limitations. Offline mode does not call Gemini or download/load Qwen.
+
 ## Project structure
 
 ```text

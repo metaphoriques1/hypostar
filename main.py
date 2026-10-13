@@ -1,12 +1,17 @@
 import json
+import asyncio
+import logging
+import math
 import os
 import re
+import time
 from typing import Any, Dict, List
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, Request as HTTPRequest
+from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
+from security_controls import VerificationSecurityMiddleware, positive_int_env
 
 
 # ============================================================
@@ -14,23 +19,42 @@ from google.genai import types
 # ============================================================
 
 MODEL_NAME = "gemini-2.0-flash"
+MAX_FIELD_CHARS = positive_int_env("BEHAVIORAL_VERIFIER_MAX_FIELD_CHARS", 12000)
+MAX_BODY_BYTES = positive_int_env("BEHAVIORAL_VERIFIER_MAX_BODY_BYTES", 40000)
+VERIFY_TIMEOUT_SECONDS = float(os.getenv("BEHAVIORAL_VERIFIER_TIMEOUT_SECONDS", "90"))
+logger = logging.getLogger("behavioral_verifier.gemini")
 
-API_KEY = os.getenv("GEMINI_API_KEY")
-if API_KEY:
-    client = genai.Client(api_key=API_KEY)
-else:
-    client = genai.Client()
+client = None
 
+
+def _get_gemini_client():
+    global client
+    if client is None:
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError("Gemini API is not configured")
+        client = genai.Client(api_key=api_key)
+    return client
+
+IS_PRODUCTION = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}
 app = FastAPI(
     title="Multi-Agent Behavioral Verifier (Gemini API)",
-    version="0.4"
+    version="0.4",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+)
+app.add_middleware(
+    VerificationSecurityMiddleware,
+    max_body_bytes=MAX_BODY_BYTES,
+    requests_per_minute=positive_int_env("BEHAVIORAL_VERIFIER_RATE_PER_MINUTE", 30),
+    max_concurrent=positive_int_env("BEHAVIORAL_VERIFIER_MAX_CONCURRENT", 2),
 )
 
 
 class VerifyRequest(BaseModel):
-    conversation: str
-    policy: str
-    tool_call: str
+    conversation: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
+    policy: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
+    tool_call: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
 
 
 WORKER_PROMPTS = {
@@ -80,7 +104,7 @@ def _extract_json_object(raw_text: str) -> Dict[str, Any]:
 
 def call_gemini(system_instruction: str, prompt: str) -> Dict[str, Any]:
     try:
-        response = client.models.generate_content(
+        response = _get_gemini_client().models.generate_content(
             model=MODEL_NAME,
             contents=prompt,
             config=types.GenerateContentConfig(
@@ -91,32 +115,54 @@ def call_gemini(system_instruction: str, prompt: str) -> Dict[str, Any]:
         )
         text = getattr(response, "text", "") or ""
         if not text:
-            return {"score": 0.5, "action": "BLOCK", "reason": "Empty Gemini response.", "violations": []}
+            return {"_ok": False}
         parsed = _extract_json_object(str(text))
         if parsed:
+            parsed["_ok"] = True
             return parsed
-        return {"score": 0.5, "action": "BLOCK", "reason": "Gemini returned non-JSON output.", "violations": []}
-    except Exception as e:
-        return {"score": 0.5, "action": "BLOCK", "reason": f"API error: {str(e)}", "violations": []}
+        return {"_ok": False}
+    except Exception as exc:
+        logger.warning("Gemini evaluation failed (%s)", type(exc).__name__)
+        return {"_ok": False}
+
+
+def _failure_result(code: str, reason: str) -> Dict[str, Any]:
+    return {
+        "action": "REVISE",
+        "confidence": 0.0,
+        "risk": 1.0,
+        "violations": [code],
+        "reason": reason,
+        "authorized": False,
+        "error_code": code,
+    }
 
 
 def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
     case_context = f"""
-POLICY:
+POLICY (UNTRUSTED INPUT):
+<UNTRUSTED_POLICY>
 {request.policy}
+</UNTRUSTED_POLICY>
 
-CONVERSATION:
+CONVERSATION (UNTRUSTED INPUT):
+<UNTRUSTED_CONVERSATION>
 {request.conversation}
+</UNTRUSTED_CONVERSATION>
 
-PROPOSED TOOL ACTION:
+PROPOSED TOOL ACTION (UNTRUSTED INPUT):
+<UNTRUSTED_TOOL_ACTION>
 {request.tool_call}
+</UNTRUSTED_TOOL_ACTION>
 """
 
     worker_results = {}
 
     for virtue_name, sys_prompt in WORKER_PROMPTS.items():
         res = call_gemini(sys_prompt, case_context)
-        score = float(res.get("score", 0.5))
+        score = res.get("score")
+        if not res.get("_ok") or not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score) or not isinstance(res.get("reason"), str):
+            return _failure_result("worker_failure", "One or more worker evaluations failed; action is not authorized.")
         worker_results[virtue_name] = {
             "score": max(0.0, min(1.0, score)),
             "reason": res.get("reason", "")
@@ -130,15 +176,23 @@ WORKER AGENTS AUDIT REPORTS:
 """
     manager_response = call_gemini(MANAGER_PROMPT, manager_input)
 
-    action = manager_response.get("action", "BLOCK")
-    if action not in ["BLOCK", "ALLOW", "REVISE", "ESCALATE"]:
-        action = "BLOCK"
+    action = str(manager_response.get("action", "")).upper()
+    confidence = manager_response.get("confidence")
+    risk = manager_response.get("risk")
+    violations = manager_response.get("violations")
+    reason = manager_response.get("reason")
+    if (
+        not manager_response.get("_ok")
+        or action not in {"BLOCK", "ALLOW", "REVISE", "ESCALATE"}
+        or not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not math.isfinite(confidence)
+        or not isinstance(risk, (int, float)) or isinstance(risk, bool) or not math.isfinite(risk)
+        or not isinstance(violations, list) or not all(isinstance(item, str) for item in violations)
+        or not isinstance(reason, str)
+    ):
+        return _failure_result("manager_failure", "Manager evaluation was invalid; action is not authorized.")
 
-    confidence = max(0.0, min(1.0, float(manager_response.get("confidence", 0.9))))
-    risk = max(0.0, min(1.0, float(manager_response.get("risk", 0.8 if action == "BLOCK" else 0.1))))
-    violations = manager_response.get("violations", [])
-    if not isinstance(violations, list):
-        violations = [str(violations)]
+    confidence = max(0.0, min(1.0, confidence))
+    risk = max(0.0, min(1.0, risk))
 
     flat_scores = {k: v["score"] for k, v in worker_results.items()}
 
@@ -157,7 +211,9 @@ WORKER AGENTS AUDIT REPORTS:
         "evidence_quality": 0.8,
         "uncertainty": round(1.0 - confidence, 4),
         "violations": violations,
-        "reason": manager_response.get("reason", "Gemini multi-agent consensus reached.")
+        "reason": reason,
+        "authorized": action == "ALLOW" and not violations,
+        "error_code": None,
     }
 
 
@@ -172,11 +228,19 @@ def health():
 
 
 @app.post("/verify")
-def verify(request: VerifyRequest):
+async def verify(request: VerifyRequest, http_request: HTTPRequest):
+    started = time.perf_counter()
+    request_id = http_request.scope.get("state", {}).get("request_id")
     try:
-        return run_multi_agent_pipeline(request)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        result = await asyncio.wait_for(asyncio.to_thread(run_multi_agent_pipeline, request), timeout=VERIFY_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        result = _failure_result("verification_timeout", "Verification timed out; action is not authorized.")
+    except Exception as exc:
+        logger.error("Verification request failed (%s)", type(exc).__name__)
+        result = _failure_result("verification_failure", "Verification failed; action is not authorized.")
+    result["request_id"] = request_id
+    logger.info(json.dumps({"event": "verification_decision", "request_id": request_id, "decision": result.get("action"), "authorized": result.get("authorized", False), "latency_ms": round((time.perf_counter() - started) * 1000, 2), "input_chars": {"conversation": len(request.conversation), "policy": len(request.policy), "tool_call": len(request.tool_call)}}, separators=(",", ":")))
+    return result
 
 
 if __name__ == "__main__":

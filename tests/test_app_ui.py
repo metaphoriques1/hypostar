@@ -22,6 +22,8 @@ def test_root_page_contains_form():
 
 
 def test_verify_endpoint_accepts_valid_payload(monkeypatch):
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_ENV", "development")
+    monkeypatch.delenv("BEHAVIORAL_VERIFIER_API_KEY", raising=False)
     payload = {
         "conversation": "User asks to transfer money after a verified bank confirmation.",
         "policy": "Only verified bank transfers under $1000 are allowed.",

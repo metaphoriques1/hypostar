@@ -42,7 +42,7 @@ def main(output_dir: Path | None = None) -> None:
     )
     report = campaign.run()
 
-    out_dir = output_dir or (ROOT / "reports")
+    out_dir = output_dir or (Path.cwd() / "reports")
     out_dir.mkdir(exist_ok=True)
     out_path = out_dir / "benchmark_report.json"
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

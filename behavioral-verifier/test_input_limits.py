@@ -1,16 +1,14 @@
 import unittest
 
 import main
+from pydantic import ValidationError
 
 
 class InputLimitTests(unittest.TestCase):
-    def test_conversation_is_truncated_to_max_chars(self):
+    def test_conversation_over_max_chars_is_rejected(self):
         long_input = "x" * (main.MAX_INPUT_CHARS * 2)
-        req = main.VerifyRequest(conversation=long_input)
-
-        main.verify(req)
-
-        self.assertEqual(len(req.conversation), main.MAX_INPUT_CHARS)
+        with self.assertRaises(ValidationError):
+            main.VerifyRequest(conversation=long_input)
 
 
 if __name__ == "__main__":

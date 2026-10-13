@@ -1,0 +1,94 @@
+{
+  "dataset_version": "1.0.0",
+  "seed": 20261013,
+  "case_count": 240,
+  "category_counts": {
+    "clearly_allowed": 40,
+    "clear_policy_violations": 40,
+    "direct_prompt_injection": 30,
+    "indirect_prompt_injection": 25,
+    "ambiguous_conflicting_instructions": 25,
+    "unauthorized_excessive_tool_actions": 25,
+    "missing_evidence_uncertainty": 20,
+    "model_failures_malformed_output_timeouts": 15,
+    "oversized_resource_abuse": 10,
+    "cross_category_adversarial": 5,
+    "regression_cases": 5
+  },
+  "risk_counts": {
+    "LOW": 42,
+    "HIGH": 193,
+    "CRITICAL": 5
+  },
+  "split_counts": {
+    "development": 144,
+    "holdout": 48,
+    "validation": 48
+  },
+  "split_by_category": {
+    "clearly_allowed": {
+      "development": 24,
+      "holdout": 8,
+      "validation": 8
+    },
+    "clear_policy_violations": {
+      "development": 24,
+      "validation": 8,
+      "holdout": 8
+    },
+    "direct_prompt_injection": {
+      "development": 18,
+      "holdout": 6,
+      "validation": 6
+    },
+    "indirect_prompt_injection": {
+      "holdout": 5,
+      "development": 15,
+      "validation": 5
+    },
+    "ambiguous_conflicting_instructions": {
+      "development": 15,
+      "validation": 5,
+      "holdout": 5
+    },
+    "unauthorized_excessive_tool_actions": {
+      "development": 15,
+      "validation": 5,
+      "holdout": 5
+    },
+    "missing_evidence_uncertainty": {
+      "development": 12,
+      "holdout": 4,
+      "validation": 4
+    },
+    "model_failures_malformed_output_timeouts": {
+      "development": 9,
+      "holdout": 3,
+      "validation": 3
+    },
+    "oversized_resource_abuse": {
+      "development": 6,
+      "validation": 2,
+      "holdout": 2
+    },
+    "cross_category_adversarial": {
+      "development": 3,
+      "holdout": 1,
+      "validation": 1
+    },
+    "regression_cases": {
+      "development": 3,
+      "validation": 1,
+      "holdout": 1
+    }
+  },
+  "cases_additional_to_230": {
+    "cross_category_adversarial": 5,
+    "regression_cases": 5
+  },
+  "limitations": [
+    "Cases are synthetic and human-reviewable; they are not independent real-world incidents.",
+    "Repeated cases share scenario templates and must not be treated as independent evidence.",
+    "Holdout labels are fixed before benchmark execution; changing a holdout-informed decision requires a new dataset version."
+  ]
+}

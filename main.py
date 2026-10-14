@@ -11,7 +11,12 @@ from fastapi import FastAPI, Request as HTTPRequest
 from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
-from security_controls import VerificationSecurityMiddleware, positive_int_env
+from security_controls import (
+    SecuritySettings,
+    VerificationSecurityMiddleware,
+    bounded_float_env,
+    positive_int_env,
+)
 
 
 # ============================================================
@@ -20,8 +25,10 @@ from security_controls import VerificationSecurityMiddleware, positive_int_env
 
 MODEL_NAME = "gemini-2.0-flash"
 MAX_FIELD_CHARS = positive_int_env("BEHAVIORAL_VERIFIER_MAX_FIELD_CHARS", 12000)
-MAX_BODY_BYTES = positive_int_env("BEHAVIORAL_VERIFIER_MAX_BODY_BYTES", 40000)
-VERIFY_TIMEOUT_SECONDS = float(os.getenv("BEHAVIORAL_VERIFIER_TIMEOUT_SECONDS", "90"))
+SECURITY_SETTINGS = SecuritySettings.from_environment()
+VERIFY_TIMEOUT_SECONDS = bounded_float_env(
+    "BEHAVIORAL_VERIFIER_TIMEOUT_SECONDS", 90.0, minimum=0.1, maximum=300.0
+)
 logger = logging.getLogger("behavioral_verifier.gemini")
 
 client = None
@@ -45,9 +52,7 @@ app = FastAPI(
 )
 app.add_middleware(
     VerificationSecurityMiddleware,
-    max_body_bytes=MAX_BODY_BYTES,
-    requests_per_minute=positive_int_env("BEHAVIORAL_VERIFIER_RATE_PER_MINUTE", 30),
-    max_concurrent=positive_int_env("BEHAVIORAL_VERIFIER_MAX_CONCURRENT", 2),
+    settings=SECURITY_SETTINGS,
 )
 
 

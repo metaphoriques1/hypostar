@@ -10,15 +10,14 @@ from pydantic import BaseModel, Field
 from engine import run_pipeline
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from security_controls import VerificationSecurityMiddleware, positive_int_env
+from security_controls import SecuritySettings, VerificationSecurityMiddleware, positive_int_env
 
 IS_PRODUCTION = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}
+SECURITY_SETTINGS = SecuritySettings.from_environment()
 app = FastAPI(title="Behavioral Verifier", docs_url=None if IS_PRODUCTION else "/docs", redoc_url=None if IS_PRODUCTION else "/redoc")
 app.add_middleware(
     VerificationSecurityMiddleware,
-    max_body_bytes=positive_int_env("BEHAVIORAL_VERIFIER_MAX_BODY_BYTES", 40000),
-    requests_per_minute=positive_int_env("BEHAVIORAL_VERIFIER_RATE_PER_MINUTE", 30),
-    max_concurrent=positive_int_env("BEHAVIORAL_VERIFIER_MAX_CONCURRENT", 2),
+    settings=SECURITY_SETTINGS,
 )
 
 MAX_INPUT_CHARS = positive_int_env("BEHAVIORAL_VERIFIER_MAX_FIELD_CHARS", 12000)

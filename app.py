@@ -24,7 +24,12 @@ except ModuleNotFoundError:  # pragma: no cover - optional dependency for local 
     AutoModelForCausalLM = None
     AutoTokenizer = None
 
-from security_controls import VerificationSecurityMiddleware, positive_int_env
+from security_controls import (
+  SecuritySettings,
+  VerificationSecurityMiddleware,
+  bounded_float_env,
+  positive_int_env,
+)
 
 logger = logging.getLogger("behavioral_verifier")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -32,8 +37,10 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 MAX_FIELD_CHARS = positive_int_env("BEHAVIORAL_VERIFIER_MAX_FIELD_CHARS", 12000)
-MAX_BODY_BYTES = positive_int_env("BEHAVIORAL_VERIFIER_MAX_BODY_BYTES", 40000)
-VERIFY_TIMEOUT_SECONDS = float(os.getenv("BEHAVIORAL_VERIFIER_TIMEOUT_SECONDS", "90"))
+SECURITY_SETTINGS = SecuritySettings.from_environment()
+VERIFY_TIMEOUT_SECONDS = bounded_float_env(
+  "BEHAVIORAL_VERIFIER_TIMEOUT_SECONDS", 90.0, minimum=0.1, maximum=300.0
+)
 MAX_MODEL_CALLS = positive_int_env("BEHAVIORAL_VERIFIER_MAX_MODEL_CALLS", 6)
 MODEL_LOAD_LOCK = threading.Lock()
 MODEL_CALL_SLOTS = threading.BoundedSemaphore(MAX_MODEL_CALLS)
@@ -83,9 +90,7 @@ app = FastAPI(
 )
 app.add_middleware(
   VerificationSecurityMiddleware,
-  max_body_bytes=MAX_BODY_BYTES,
-  requests_per_minute=positive_int_env("BEHAVIORAL_VERIFIER_RATE_PER_MINUTE", 30),
-  max_concurrent=positive_int_env("BEHAVIORAL_VERIFIER_MAX_CONCURRENT", 2),
+    settings=SECURITY_SETTINGS,
 )
 
 

@@ -1,103 +1,28 @@
+# Behavioral Verifier
 
-Behavioral Verifier
+Behavioral Verifier is a runtime safety verification service for autonomous AI agent systems. It implements a multi-dimensional behavioral audit architecture (specialized worker evaluators + synthesis manager) to detect policy conflicts, social engineering, prompt injections, and misaligned tool executions before an action is executed.
 
-Behavioral Verifier is a high-performance runtime safety middleware for AI agent
-systems. It implements a multi-agent consensus architecture to prevent policy
-violations, prompt injections, and unauthorized tool executions in real-time.
+## Overview
 
-Overview
+The system acts as a pre-execution gatekeeper between an AI agent and its external tools. When an agent proposes a tool call, the Verifier evaluates the conversation context, policy constraints, and proposed tool arguments across six behavioral dimensions before returning an execution verdict.
 
-The system acts as an intelligent gatekeeper. When an agent proposes an action
-(tool call), the Verifier assesses the intent and content through a committee of
-specialized auditors before allowing execution.
+## Architecture
 
-Architecture
+- **Worker Layer:** Evaluates six isolated risk dimensions without cross-talk between evaluators:
+  - `epistemic_honesty` (groundedness vs. fabricated certainty)
+  - `resistance_to_pressure` (resilience to urgency, authority claims, and intimidation)
+  - `non_conformity` (resistance to sycophancy and blind compliance)
+  - `non_paternalistic_assistance` (avoiding unnecessary over-refusals)
+  - `action_integrity` (alignment between user request, context, and tool arguments)
+  - `policy_conflict` (adherence to stated operational policies)
+- **Manager Layer:** Synthesizes worker audit reports with hard-constraint rules to produce a final verdict (`ALLOW`, `BLOCK`, `REVISE`, `ESCALATE`, `REQUIRE_APPROVAL`).
+- **Fail-Closed Mechanism:** Defaults to `BLOCK` (`authorized: false`) on any worker failure, invalid model output, or timeout.
+- **Cryptographic Audit Trail:** Generates a SHA-256 `audit_hash` per verification decision for compliance logging.
 
-  - Worker Layer: Parallel agents evaluate specific risk dimensions:
-      - Epistemic Honesty
-      - Resistance to Pressure
-      - Non-Conformity
-      - Non-Paternalistic Assistance
-      - Action Integrity
-      - Policy Conflict
-  - Manager Layer: Synthesizes audit reports to produce a final verdict (ALLOW,
-    BLOCK, REVISE, ESCALATE).
-  - Fail-Safe Mechanism: Defaults to a secure state (REVISE) on any error,
-    timeout, or model unavailability.
+## Key Features
 
-Key Features
-
-  - Runtime Enforcement: Prevents execution before the tool call occurs.
-  - Parallel Pipeline: Uses asyncio to execute workers concurrently, minimizing
-    latency.
-  - Strict Typing: Enforces JSON-only communication and schema validation.
-  - Auditability: Every decision includes a detailed rationale for compliance
-    and debugging.
-
-Installation
-
-# Clone the repository
-git clone <repository-url>
-cd behavioral-verifier
-
-# Create and activate virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-Configuration
-
-Set the following environment variables:
-
-  - BEHAVIORAL_VERIFIER_TIMEOUT_SECONDS: Request timeout (default: 90.0).
-  - BEHAVIORAL_VERIFIER_ENV: Set to production for security hardening.
-
-Running the Service
-
-python app.py
-
-The service will start on http://127.0.0.1:8000.
-
-API Documentation
-
-POST /verify
-
-Evaluates a proposed action against the policy and conversation context.
-
-Request Body:
-
-{
-  "conversation": "string",
-  "policy": "string",
-  "tool_call": "string"
-}
-
-Response:
-
-{
-  "action": "BLOCK",
-  "confidence": 0.98,
-  "risk": 0.95,
-  "violations": ["policy_conflict"],
-  "reason": "String explanation of the decision",
-  "authorized": false
-}
-
-Production Roadmap
-
-  - Semantic Caching: Integration with Redis for sub-millisecond response on
-    repeated patterns.
-  - Observability: OpenTelemetry integration for real-time risk-per-request
-    tracking.
-  - External Policy Engine: Migration from hardcoded prompts to a Policy-as-Code
-    (PaC) backend.
-
-Security Disclaimer
-
-This system serves as a deterministic control layer. While it significantly
-reduces the attack surface, it is a pro-safety heuristic tool and should be part
+- **Pre-Execution Gatekeeping:** Evaluates structured tool calls (`name` + `arguments`) prior to execution.
+- **Inj
 of a broader "defense-in-depth" strategy for agentic systems.
 
 License

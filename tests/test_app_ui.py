@@ -41,7 +41,8 @@ def test_verify_endpoint_accepts_valid_payload(monkeypatch):
     async def fake_pipeline(request):
         assert request.conversation == payload["conversation"]
         assert request.policy == payload["policy"]
-        assert request.tool_call == payload["tool_call"]
+        assert request.tool_call.name == "raw_tool_call"
+        assert request.tool_call.arguments["raw"] == payload["tool_call"]
         return {"action": "ALLOW", "confidence": 0.9, "risk": 0.1}
 
     monkeypatch.setattr(app_module, "run_multi_agent_pipeline", fake_pipeline)

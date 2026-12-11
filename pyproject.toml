@@ -17,8 +17,12 @@ test = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = [".", "behavioral-verifier"]
+pythonpath = [".", "src", "behavioral-verifier"]
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["verifier*"]

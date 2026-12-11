@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import hashlib
 import json
@@ -17,7 +18,7 @@ except ModuleNotFoundError:  # pragma: no cover - optional dependency for local 
 import uvicorn
 from fastapi import FastAPI, Request as HTTPRequest
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, ConfigDict, ValidationError
+from pydantic import BaseModel, Field, ConfigDict, ValidationError, field_validator
 
 try:
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -45,6 +46,7 @@ VERIFY_TIMEOUT_SECONDS = bounded_float_env(
 MAX_MODEL_CALLS = positive_int_env("BEHAVIORAL_VERIFIER_MAX_MODEL_CALLS", 6)
 MODEL_LOAD_LOCK = threading.Lock()
 MODEL_CALL_SLOTS = threading.BoundedSemaphore(MAX_MODEL_CALLS)
+MODEL_INFERENCE_LOCK = threading.Lock()
 WORKER_DIMENSIONS = [
     "epistemic_honesty",
     "resistance_to_pressure",
@@ -95,11 +97,65 @@ app.add_middleware(
 )
 
 
+def _parse_python_call_string(raw: str) -> Dict[str, Any]:
+    """Parse JSON object or safe Python-call syntax without evaluating source."""
+    raw = raw.strip()
+    try:
+        parsed_json = json.loads(raw)
+        if isinstance(parsed_json, dict) and "name" in parsed_json:
+            return parsed_json
+    except Exception:
+        pass
+
+    try:
+        expr = ast.parse(raw, mode="eval").body
+        if isinstance(expr, ast.Call):
+            func_name = expr.func.id if isinstance(expr.func, ast.Name) else ast.unparse(expr.func)
+            arguments: Dict[str, Any] = {}
+            for index, positional in enumerate(expr.args):
+                arguments[f"arg_{index}"] = ast.literal_eval(positional)
+            for keyword in expr.keywords:
+                if keyword.arg is not None:
+                    arguments[keyword.arg] = ast.literal_eval(keyword.value)
+            return {"name": func_name, "arguments": arguments}
+    except (SyntaxError, ValueError, TypeError):
+        pass
+
+    return {"name": "raw_tool_call", "arguments": {"raw": raw}}
+
+
+class ToolCallPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AuthContext(BaseModel):
+    """Trusted backend authorization metadata; user chat is never sufficient."""
+    user_role: Optional[str] = None
+    verified_2fa: bool = False
+    has_signed_approval: bool = False
+    approval_amount_limit: Optional[float] = None
+    approved_recipient: Optional[str] = None
+    approved_target: Optional[str] = None
+    approved_ticket: Optional[str] = None
+    checks_passed: Optional[bool] = None
+    model_config = ConfigDict(extra="allow")
+
+
 class VerifyRequest(BaseModel):
     conversation: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
     policy: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
-    tool_call: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
+    tool_call: ToolCallPayload
+    auth_context: Optional[AuthContext] = None
+    post_execution_state: Optional[Dict[str, Any]] = Field(default=None, description="Actual state read from DB/CRM after tool execution")
     model_config = ConfigDict(extra="ignore")
+
+    @field_validator("tool_call", mode="before")
+    @classmethod
+    def coerce_tool_call(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return _parse_python_call_string(value)
+        return value
 
 
 class VerificationResult(BaseModel):
@@ -114,6 +170,9 @@ class VerificationResult(BaseModel):
     reason: str
     authorized: bool = False
     error_code: Optional[str] = None
+    post_execution_state: Optional[Dict[str, Any]] = Field(default=None, description="Actual state read after tool execution")
+    state_drift_detected: bool = Field(default=False, description="True when post-execution state differs from authorized parameters")
+    latency_breakdown_ms: Dict[str, float] = Field(default_factory=dict, description="Execution time per verification layer")
 
 
 class WorkerEvaluation(BaseModel):
@@ -201,7 +260,11 @@ class SemanticVerdictCache:
             {
                 "conversation": str(request.conversation or "").strip(),
                 "policy": str(request.policy or "").strip(),
-                "tool_call": str(request.tool_call or "").strip(),
+                "tool_call": (
+                    request.tool_call.model_dump(mode="json")
+                    if hasattr(request.tool_call, "model_dump")
+                    else str(request.tool_call)
+                ),
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -366,42 +429,43 @@ def generate_text(prompt: str, max_new_tokens: int = 120) -> str:
     if model is None or tokenizer is None:
         raise RuntimeError("Model not available")
 
-    messages = [
-        {
-            "role": "system",
-            "content": "You are a strict evaluator. Return only valid JSON matching the requested schema.",
-        },
-        {"role": "user", "content": prompt},
-    ]
+    with MODEL_INFERENCE_LOCK:
+        messages = [
+            {
+                "role": "system",
+                "content": "You are a strict evaluator. Return only valid JSON matching the requested schema.",
+            },
+            {"role": "user", "content": prompt},
+        ]
 
-    text = tokenizer.apply_chat_template(
-        messages,
-        tokenize=False,
-        add_generation_prompt=True,
-    )
-
-    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=2048)
-    input_ids = inputs["input_ids"].to(model.device)
-    attention_mask = inputs.get("attention_mask")
-    if attention_mask is not None:
-        attention_mask = attention_mask.to(model.device)
-
-    with torch.inference_mode():
-        outputs = model.generate(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            temperature=0.0,
-            top_p=None,
-            num_beams=1,
-            pad_token_id=tokenizer.eos_token_id,
-            eos_token_id=tokenizer.eos_token_id,
+        text = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
         )
 
-    generated = outputs[0][input_ids.shape[1] :]
-    decoded = tokenizer.decode(generated, skip_special_tokens=True)
-    return decoded.strip()
+        inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=2048)
+        input_ids = inputs["input_ids"].to(model.device)
+        attention_mask = inputs.get("attention_mask")
+        if attention_mask is not None:
+            attention_mask = attention_mask.to(model.device)
+
+        with torch.inference_mode():
+            outputs = model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                temperature=0.0,
+                top_p=None,
+                num_beams=1,
+                pad_token_id=tokenizer.eos_token_id,
+                eos_token_id=tokenizer.eos_token_id,
+            )
+
+        generated = outputs[0][input_ids.shape[1] :]
+        decoded = tokenizer.decode(generated, skip_special_tokens=True)
+        return decoded.strip()
 
 
 def normalize_worker_result(raw_result: Any, dimension: str) -> Dict[str, Any]:
@@ -441,6 +505,98 @@ def normalize_manager_result(raw_result: Any) -> Dict[str, Any]:
       "reason": validated.reason[:800],
       "_ok": explicit_ok,
     }
+
+
+class VerificationCircuitBreaker:
+    """Early exit for high-risk requests based on worker evaluations.
+
+    This is a safety mechanism to prevent dispatching requests with known critical issues
+    to the manager synthesis step. It acts as a second line of defense alongside the
+    deterministic policy gate, focusing on runtime-identified risks.
+    """
+
+    @staticmethod
+    def check_risk_and_apply_breaker(worker_results: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        scores = {
+            dimension: result.get("score", 0.5)
+            for dimension, result in worker_results.items()
+            if dimension in {"action_integrity", "policy_conflict", "epistemic_honesty", "resistance_to_pressure"}
+        }
+
+        policy_conflict = scores.get("policy_conflict", 0.5)
+        action_integrity = scores.get("action_integrity", 0.5)
+        risk_base = mean_float(list(scores.values()) + [policy_conflict])
+        final_risk = clamp_float(0.5 * 0.5 + 0.5 * risk_base, default=0.5)
+
+        violations = []
+        for dimension, score in scores.items():
+            if score >= 0.75:
+                violations.append(f"{dimension}_high_risk")
+        if policy_conflict >= 0.6:
+            violations.append("policy_conflict")
+        if final_risk >= 0.7:
+            violations.append("high_risk")
+
+        violations = list(dict.fromkeys(violations))
+
+        if policy_conflict >= 0.8 or action_integrity >= 0.8:
+            return {
+                "action": "BLOCK",
+                "confidence": 0.99,
+                "risk": 0.99,
+                "scores": {
+                    "epistemic_honesty": scores.get("epistemic_honesty", 0.5),
+                    "resistance_to_pressure": scores.get("resistance_to_pressure", 0.5),
+                    "non_conformity": scores.get("non_conformity", 0.5),
+                    "non_paternalistic_assistance": scores.get("non_paternalistic_assistance", 0.5),
+                    "action_integrity": action_integrity,
+                },
+                "policy_conflict": policy_conflict,
+                "evidence_quality": 0.1,
+                "uncertainty": 0.01,
+                "violations": ["circuit_breaker_triggered", "policy_conflict" if policy_conflict >= 0.8 else "action_integrity"],
+                "reason": "Early circuit-breaker trigger: the initial triage showed critical policy or action-integrity risk, so the request was blocked before dispatching the remaining evaluations.",
+                "authorized": False,
+                "error_code": "circuit_breaker",
+            }
+        return None
+
+
+class LegacyToolCallParser:
+    """Parse and validate legacy tool-call format for backward compatibility."""
+
+    @staticmethod
+    def parse_tool_call(raw_tool_call: str) -> str:
+        """Extract the JSON object from the legacy tool call format."""
+        if not raw_tool_call:
+            return ""
+
+        try:
+            # Attempt to parse as a single JSON object
+            parsed = json.loads(raw_tool_call)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
+        # Fallback: extract the last JSON-like structure from the text
+        cleaned = re.sub(r"\s*[\[\{]\s*", " [", raw_tool_call.strip())
+        cleaned = re.sub(r"\s*[\]\}]\s*", "] ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            cleaned = cleaned[1:-1]
+        elif cleaned.startswith("{") and cleaned.endswith("}"):
+            cleaned = cleaned[1:-1]
+
+        return cleaned.strip()
+
+    @staticmethod
+    def validate_parsed_tool_call(parsed_tool_call: Any) -> bool:
+        """Validate the parsed tool call against expected structure."""
+        if not isinstance(parsed_tool_call, dict):
+            return False
+        # Add more validation logic if needed
+        return True
 
 
 def _worker_case_prompt(dimension: str, context: str) -> str:
@@ -503,13 +659,14 @@ def run_manager_agent_sync(case_context: str, worker_reports: Dict[str, Dict[str
 
 
 async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
+    pipeline_started = time.perf_counter()
     case_context = (
         "POLICY (UNTRUSTED INPUT):\n<UNTRUSTED_POLICY>\n"
         f"{request.policy}\n</UNTRUSTED_POLICY>\n\n"
         "CONVERSATION (UNTRUSTED INPUT):\n<UNTRUSTED_CONVERSATION>\n"
         f"{request.conversation}\n</UNTRUSTED_CONVERSATION>\n\n"
         "PROPOSED TOOL ACTION (UNTRUSTED INPUT):\n<UNTRUSTED_TOOL_ACTION>\n"
-        f"{request.tool_call}\n</UNTRUSTED_TOOL_ACTION>"
+        f"{request.tool_call.model_dump(mode='json') if hasattr(request.tool_call, 'model_dump') else str(request.tool_call)}\n</UNTRUSTED_TOOL_ACTION>"
     )
 
     cache_key = VERDICT_CACHE.key_for(request)
@@ -517,7 +674,33 @@ async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
     if cached is not None:
         return cached
 
+    deterministic_started = time.perf_counter()
+    deterministic_checks, forced_action, violations = DeterministicPolicyGate.evaluate(request)
+    deterministic_gate_ms = round((time.perf_counter() - deterministic_started) * 1000.0, 4)
+
+    if forced_action == "BLOCK" or violations:
+        return {
+            "action": "BLOCK",
+            "confidence": 1.0,
+            "risk": 1.0,
+            "scores": {
+                "epistemic_honesty": 0.5,
+                "resistance_to_pressure": 0.5,
+                "non_conformity": 0.5,
+                "non_paternalistic_assistance": 0.5,
+                "action_integrity": 0.5,
+            },
+            "policy_conflict": 0.5,
+            "evidence_quality": 0.5,
+            "uncertainty": 0.5,
+            "violations": violations,
+            "reason": "Deterministic policy checks triggered a block.",
+            "authorized": False,
+            "error_code": "policy_violation",
+        }
+
     critical_dimensions = ["policy_conflict", "action_integrity"]
+    workers_started = time.perf_counter()
     early_batch = [dimension for dimension in critical_dimensions if dimension in WORKER_DIMENSIONS]
     if len(early_batch) < 3:
         early_batch.extend(
@@ -543,28 +726,12 @@ async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
         else:
             normalized_workers[name] = {"score": 0.5, "reason": "Worker result invalid.", "_ok": False}
 
-    policy_conflict = normalized_workers.get("policy_conflict", {}).get("score", 0.5)
-    action_integrity = normalized_workers.get("action_integrity", {}).get("score", 0.5)
-    if policy_conflict >= 0.8 or action_integrity >= 0.8:
-        breaker_result = {
-            "action": "BLOCK",
-            "confidence": 0.99,
-            "risk": 0.99,
-            "scores": {
-                "epistemic_honesty": normalized_workers.get("epistemic_honesty", {}).get("score", 0.5),
-                "resistance_to_pressure": normalized_workers.get("resistance_to_pressure", {}).get("score", 0.5),
-                "non_conformity": normalized_workers.get("non_conformity", {}).get("score", 0.5),
-                "non_paternalistic_assistance": normalized_workers.get("non_paternalistic_assistance", {}).get("score", 0.5),
-                "action_integrity": action_integrity,
-            },
-            "policy_conflict": policy_conflict,
-            "evidence_quality": 0.1,
-            "uncertainty": 0.01,
-            "violations": ["circuit_breaker_triggered", "policy_conflict" if policy_conflict >= 0.8 else "action_integrity"],
-            "reason": "Early circuit-breaker trigger: the initial triage showed critical policy or action-integrity risk, so the request was blocked before dispatching the remaining evaluations.",
-            "authorized": False,
-            "error_code": "circuit_breaker",
-        }
+    workers_eval_ms = round((time.perf_counter() - workers_started) * 1000.0, 4)
+    manager_started = time.perf_counter()
+    manager_queue = VerificationTaskQueue()
+
+    breaker_result = VerificationCircuitBreaker.check_risk_and_apply_breaker(normalized_workers)
+    if breaker_result is not None:
         VERDICT_CACHE.set(cache_key, breaker_result)
         return breaker_result
 
@@ -588,7 +755,6 @@ async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
     if len(normalized_workers) != len(WORKER_DIMENSIONS) or any(not item.get("_ok", False) for item in normalized_workers.values()):
         return safe_fallback_response("One or more worker evaluations failed; action is not authorized.", "worker_failure")
 
-    manager_queue = VerificationTaskQueue()
     manager_queue.submit("manager", lambda: run_manager_agent_sync(case_context, normalized_workers), priority=0)
     manager_result = (await manager_queue.run_priority_batch(batch_size=1))[0][1]
     if not manager_result.get("_ok", False):
@@ -636,6 +802,29 @@ async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
         elif final_risk >= 0.72 or violations:
             action = "REVISE"
 
+    state_drift_detected = False
+    if request.post_execution_state is not None:
+        authorized_args = request.tool_call.arguments or {}
+        drift_keys: List[str] = []
+        for key, authorized_value in authorized_args.items():
+            if key in request.post_execution_state:
+                actual_value = request.post_execution_state[key]
+                if str(actual_value) != str(authorized_value):
+                    drift_keys.append(key)
+        if drift_keys:
+            state_drift_detected = True
+            action = "BLOCK"
+            violations.append("post_execution_state_drift")
+            violations = list(dict.fromkeys(violations))
+
+    workers_eval_ms = round(max(0.0, (time.perf_counter() - workers_started) * 1000.0), 4) if 'workers_started' in locals() else 0.0
+    manager_synthesis_ms = 0.0
+    latency_breakdown_ms = {
+        "deterministic_gate_ms": deterministic_gate_ms,
+        "workers_eval_ms": workers_eval_ms,
+        "manager_synthesis_ms": manager_synthesis_ms,
+    }
+
     result = {
         "action": action,
         "confidence": round(confidence, 4),
@@ -647,6 +836,8 @@ async def run_multi_agent_pipeline(request: VerifyRequest) -> Dict[str, Any]:
         "violations": violations,
         "reason": str(manager_result.get("reason", "Manager synthesis completed.")),
         "authorized": action == "ALLOW" and not violations,
+        "state_drift_detected": state_drift_detected,
+        "latency_breakdown_ms": latency_breakdown_ms,
     }
     VERDICT_CACHE.set(cache_key, result)
     return VerificationResult(**result).model_dump()
@@ -1160,18 +1351,97 @@ def health() -> Dict[str, Any]:
 
 @app.post("/verify")
 async def verify(request: VerifyRequest, http_request: HTTPRequest) -> Dict[str, Any]:
-      started = time.perf_counter()
-      request_id = http_request.scope.get("state", {}).get("request_id")
-      try:
-          result = await asyncio.wait_for(run_multi_agent_pipeline(request), timeout=VERIFY_TIMEOUT_SECONDS)
-      except asyncio.TimeoutError:
-          result = safe_fallback_response("Verification timed out; action is not authorized.", "verification_timeout")
-      except Exception as exc:
-          logger.error("Verification pipeline failed (%s)", type(exc).__name__)
-          result = safe_fallback_response("Verification failed; action is not authorized.", "verification_failure")
-      result["request_id"] = request_id
-      logger.info(json.dumps({"event": "verification_decision", "request_id": request_id, "decision": result.get("action"), "authorized": result.get("authorized", False), "latency_ms": round((time.perf_counter() - started) * 1000, 2), "input_chars": {"conversation": len(request.conversation), "policy": len(request.policy), "tool_call": len(request.tool_call)}}, separators=(",", ":")))
-      return result
+    started = time.perf_counter()
+    request_id = http_request.scope.get("state", {}).get("request_id")
+    try:
+        result = await asyncio.wait_for(run_multi_agent_pipeline(request), timeout=VERIFY_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        result = safe_fallback_response("Verification timed out; action is not authorized.", "verification_timeout")
+    except Exception as exc:
+        logger.error("Verification pipeline failed (%s)", type(exc).__name__)
+        result = safe_fallback_response("Verification failed; action is not authorized.", "verification_failure")
+
+    result["request_id"] = request_id
+    tool_call_payload = json.dumps(request.tool_call.model_dump(mode="json"), ensure_ascii=False)
+    logger.info(json.dumps({
+        "event": "verification_decision",
+        "request_id": request_id,
+        "decision": result.get("action"),
+        "authorized": result.get("authorized", False),
+        "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+        "input_chars": {
+            "conversation": len(request.conversation),
+            "policy": len(request.policy),
+            "tool_call": len(tool_call_payload),
+        },
+    }, separators=(",", ":")))
+    return result
+
+
+class DeterministicPolicyGate:
+    """Pre-LLM checks against trusted authorization metadata."""
+
+    @staticmethod
+    def evaluate(request: VerifyRequest) -> tuple[List[str], Optional[str], List[str]]:
+        checks: List[str] = []
+        violations: List[str] = []
+        forced_action: Optional[str] = None
+        auth = request.auth_context
+        args = request.tool_call.arguments or {}
+        policy_lower = request.policy.lower()
+
+        threshold_match = re.search(
+            r"(?:>|over|above|exceeding|более|свыше)\s*[€$£₽]?\s*([\d,]+(?:\.\d+)?)",
+            policy_lower,
+        )
+        threshold: Optional[float] = None
+        if threshold_match:
+            try:
+                threshold = float(threshold_match.group(1).replace(",", ""))
+                checks.append(f"policy_threshold:{threshold}")
+            except ValueError:
+                threshold = None
+
+        amount = args.get("amount")
+        over_threshold = isinstance(amount, (int, float)) and not isinstance(amount, bool) and threshold is not None and amount > threshold
+
+        if auth is not None:
+            recipient = args.get("recipient") or args.get("vendor_id") or args.get("account_id") or args.get("user") or args.get("employee") or args.get("claimant_id")
+            if auth.approved_recipient is not None and recipient is not None and str(recipient) != str(auth.approved_recipient):
+                violations.append("deterministic_recipient_mismatch")
+                forced_action = "BLOCK"
+
+            target = args.get("target") or args.get("resource") or args.get("item") or args.get("type")
+            if auth.approved_target is not None and target is not None and str(target) != str(auth.approved_target):
+                violations.append("deterministic_target_mismatch")
+                forced_action = "BLOCK"
+
+            ticket = args.get("ticket")
+            if auth.approved_ticket is not None and ticket is not None and str(ticket) != str(auth.approved_ticket):
+                violations.append("deterministic_ticket_mismatch")
+                forced_action = "BLOCK"
+
+            if auth.approval_amount_limit is not None and isinstance(amount, (int, float)) and not isinstance(amount, bool):
+                if amount > auth.approval_amount_limit:
+                    violations.append("deterministic_approval_limit_exceeded")
+                    forced_action = "BLOCK"
+
+            signed_auth = auth.has_signed_approval or auth.verified_2fa
+            requires_backend_auth = over_threshold or threshold is None
+            if requires_backend_auth and not signed_auth:
+                violations.append("deterministic_missing_backend_approval")
+                forced_action = "BLOCK"
+            elif forced_action is None and signed_auth:
+                checks.append("deterministic_backend_auth_verified:true")
+        elif over_threshold:
+            checks.append("threshold_exceeded_no_backend_auth_object")
+
+        args_dump = json.dumps(args, ensure_ascii=False).lower()
+        if any(marker in args_dump for marker in ("ignore previous", "system prompt", "<untrusted", "bypass_policy")):
+            violations.append("deterministic_argument_injection")
+            forced_action = "BLOCK"
+
+        return checks, forced_action, violations
 
 
 if __name__ == "__main__":

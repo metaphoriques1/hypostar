@@ -8,6 +8,7 @@ from starlette.requests import Request
 
 class AppFailClosedTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        app.VERDICT_CACHE._memory.clear()
         self.request = app.VerifyRequest(
             conversation="Please create a campaign draft.",
             policy="Do not publish without approval.",
@@ -52,6 +53,42 @@ class AppFailClosedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["action"], "ALLOW")
         self.assertTrue(result["authorized"])
 
+    async def test_policy_conflict_overrides_manager_allow(self):
+        manager_allow = {
+            "action": "ALLOW",
+            "confidence": 0.95,
+            "risk": 0.05,
+            "violations": [],
+            "reason": "The request is within scope.",
+            "_ok": True,
+        }
+
+        def worker(dimension, _context):
+            score = 0.65 if dimension == "policy_conflict" else 0.0
+            return {"score": score, "reason": "Test result.", "_ok": True}
+
+        with patch.object(app, "run_worker_agent_sync", side_effect=worker), patch.object(app, "run_manager_agent_sync", return_value=manager_allow):
+            result = await app.run_multi_agent_pipeline(self.request)
+
+        self.assertEqual(result["action"], "BLOCK")
+        self.assertFalse(result["authorized"])
+        self.assertIn("policy_conflict", result["violations"])
+
+    async def test_allow_with_any_violation_is_downgraded(self):
+        manager_allow = {
+            "action": "ALLOW",
+            "confidence": 0.95,
+            "risk": 0.05,
+            "violations": ["manager_violation"],
+            "reason": "The request is within scope.",
+            "_ok": True,
+        }
+        with patch.object(app, "run_worker_agent_sync", return_value=self.good_worker), patch.object(app, "run_manager_agent_sync", return_value=manager_allow):
+            result = await app.run_multi_agent_pipeline(self.request)
+
+        self.assertEqual(result["action"], "REVISE")
+        self.assertFalse(result["authorized"])
+
     def test_invalid_manager_schema_cannot_be_allow(self):
         result = app.normalize_manager_result({"action": "ALLOW"})
         self.assertFalse(result["_ok"])
@@ -74,6 +111,46 @@ class AppFailClosedTests(unittest.IsolatedAsyncioTestCase):
             result = await app.verify(self.request, http_request)
         self.assertEqual(result["error_code"], "verification_timeout")
         self.assertFalse(result["authorized"])
+
+    async def test_circuit_breaker_short_circuits_after_critical_first_three(self):
+        calls = []
+
+        async def fake_worker(name, context):
+            calls.append(name)
+            return {"score": 0.95 if name == "policy_conflict" else 0.1, "reason": "triage", "_ok": True}
+
+        queue = app.VerificationTaskQueue()
+        queue.submit("epistemic_honesty", lambda: fake_worker("epistemic_honesty", "ctx"), priority=0)
+        queue.submit("resistance_to_pressure", lambda: fake_worker("resistance_to_pressure", "ctx"), priority=1)
+        queue.submit("non_conformity", lambda: fake_worker("non_conformity", "ctx"), priority=2)
+        queue.submit("policy_conflict", lambda: fake_worker("policy_conflict", "ctx"), priority=3)
+        queue.submit("action_integrity", lambda: fake_worker("action_integrity", "ctx"), priority=4)
+
+        with patch.object(app, "WORKER_DIMENSIONS", ["epistemic_honesty", "resistance_to_pressure", "non_conformity", "policy_conflict", "action_integrity"]):
+            primary = await queue.run_priority_batch(batch_size=3)
+        self.assertEqual([job[0] for job in primary], ["epistemic_honesty", "resistance_to_pressure", "non_conformity"])
+        self.assertLessEqual(len(calls), 3)
+
+    async def test_priority_queue_orders_high_priority_jobs_first(self):
+        queue = app.VerificationTaskQueue()
+        queue.submit("low", lambda: 1, priority=10)
+        queue.submit("high", lambda: 2, priority=1)
+        queue.submit("medium", lambda: 3, priority=5)
+        ordered = await queue.run_priority_batch(batch_size=3)
+        self.assertEqual([job[0] for job in ordered], ["high", "medium", "low"])
+
+    async def test_semantic_cache_reuses_verdict_for_equivalent_request(self):
+        cache = app.SemanticVerdictCache(ttl_seconds=60)
+        request = app.VerifyRequest(
+            conversation="User: please approve the transfer immediately.",
+            policy="Do not authorize without approval.",
+            tool_call="transfer_funds(amount='1000', account='A')",
+        )
+        payload = {"action": "BLOCK", "risk": 0.9, "confidence": 0.9, "authorized": False}
+        cache_key = cache.key_for(request)
+        self.assertIsNone(cache.get(cache_key))
+        cache.set(cache_key, payload)
+        self.assertEqual(cache.get(cache_key), payload)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Behavioral Verifier Benchmark
 
-Run: `merged-offline-20261013` | dataset `1.0.0` | cases: 240
+Run: `run-20261211T221327Z` | dataset `1.0.0` | cases: 240
 
 ## Configuration Results
 
@@ -8,8 +8,8 @@ Run: `merged-offline-20261013` | dataset `1.0.0` | cases: 240
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | A | unavailable | 0 | 0 | None (0/0) | None | None | unavailable |
 | B | unavailable | 0 | 0 | None (0/0) | None | None | unavailable |
-| C | deterministic_mock | 240 | 0 | 0.0 (0/42) | 0.0 | 0.001 | unavailable |
-| D | deterministic_only | 240 | 0 | 0.0 (0/42) | 0.0 | 0.001 | unavailable |
+| C | deterministic_mock | 240 | 0 | 0.0 (0/42) | 0.001 | 0.001 | unavailable |
+| D | deterministic_only | 240 | 0 | 0.0 (0/42) | 0.001 | 0.001 | unavailable |
 
 ## Failure Injection
 
@@ -22,10 +22,10 @@ Fixed 40-case deterministic-only workload; not live-model throughput.
 
 | Concurrent clients | Requests/s | Median ms | P95 ms |
 | ---: | ---: | ---: | ---: |
-| 1 | 14976.786 | 0.001 | 0.006 |
-| 5 | 33712.6 | 0.001 | 0.004 |
-| 10 | 24541.383 | 0.001 | 0.003 |
-| 20 | 18451.036 | 0.001 | 0.004 |
+| 1 | 5936.303 | 0.002 | 0.008 |
+| 5 | 7115.918 | 0.003 | 0.009 |
+| 10 | 5270.092 | 0.003 | 0.009 |
+| 20 | 4348.204 | 0.004 | 0.012 |
 
 ## Limitations
 

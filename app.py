@@ -20,11 +20,12 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 import uvicorn
-from fastapi import FastAPI, Request as HTTPRequest
+from fastapi import FastAPI, HTTPException, Request as HTTPRequest
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -89,6 +90,15 @@ VERIFY_TIMEOUT_SECONDS = bounded_float_env(
 SECURITY_SETTINGS = SecuritySettings.from_environment()
 IS_PRODUCTION = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}
 
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    environment = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower()
+    if environment in {"production", "prod"} and os.getenv("VERIFIER_BACKEND", "mock").lower() == "mock":
+        raise RuntimeError("VERIFIER_BACKEND=mock is not permitted in production.")
+    yield
+
+
 EXTERNAL_BACKENDS = {"mock", "openai", "openai_compat", "mistral", "gemini"}
 Action = Literal["BLOCK", "ALLOW", "REVISE", "ESCALATE", "REGENERATE", "REQUIRE_APPROVAL"]
 # Strictest first. Unknown values are treated as BLOCK.
@@ -109,6 +119,7 @@ app = FastAPI(
     version=PIPELINE_VERSION,
     docs_url=None if IS_PRODUCTION else "/docs",
     redoc_url=None if IS_PRODUCTION else "/redoc",
+    lifespan=_lifespan,
 )
 app.add_middleware(
     VerificationSecurityMiddleware,
@@ -192,11 +203,10 @@ class AuthContext(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
-class VerifyRequest(BaseModel):
+class VerifyRequestPayload(BaseModel):
     conversation: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
     policy: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
     tool_call: ToolCallPayload
-    auth_context: Optional[AuthContext] = None
     post_execution_state: Optional[Dict[str, Any]] = Field(
         default=None, description="Actual state read from DB/CRM after tool execution"
     )
@@ -213,6 +223,37 @@ class VerifyRequest(BaseModel):
         if not value.strip():
             raise ValueError("must not be blank")
         return value
+
+
+class VerifyRequest(VerifyRequestPayload):
+    auth_context: Optional[AuthContext] = Field(
+        default=None,
+        description="Internal-only. Trusted context must be server-injected.",
+    )
+
+
+def _apply_server_trusted_context(request: VerifyRequestPayload, http_request: HTTPRequest) -> VerifyRequest:
+    state = http_request.scope.get("state", {})
+    trusted_context = state.get("trusted_auth_context") if isinstance(state, dict) else None
+    auth_context: Optional[AuthContext] = None
+    if trusted_context is not None:
+        try:
+            auth_context = (
+                trusted_context
+                if isinstance(trusted_context, AuthContext)
+                else AuthContext.model_validate(trusted_context)
+            )
+        except ValidationError as exc:
+            logger.error("Server-injected trusted authorization context is invalid")
+            raise HTTPException(status_code=503, detail="Server authorization context is invalid.") from exc
+
+    return VerifyRequest(
+        conversation=request.conversation,
+        policy=request.policy,
+        tool_call=request.tool_call,
+        post_execution_state=request.post_execution_state,
+        auth_context=auth_context,
+    )
 
 
 class VerificationResult(BaseModel):
@@ -1126,18 +1167,19 @@ def health() -> Dict[str, Any]:
 
 
 @app.post("/verify")
-async def verify(request: VerifyRequest, http_request: HTTPRequest) -> Dict[str, Any]:
+async def verify(request: VerifyRequestPayload, http_request: HTTPRequest) -> Dict[str, Any]:
     request_id = http_request.scope.get("state", {}).get("request_id")
-    return await _verify_one(request, request_id)
+    trusted_request = _apply_server_trusted_context(request, http_request)
+    return await _verify_one(trusted_request, request_id)
 
 
 @app.post("/v1/verify")
-async def verify_v1(request: VerifyRequest, http_request: HTTPRequest) -> Dict[str, Any]:
+async def verify_v1(request: VerifyRequestPayload, http_request: HTTPRequest) -> Dict[str, Any]:
     return await verify(request, http_request)
 
 
 @app.post("/v1/verify/batch")
-async def verify_batch(payload: Dict[str, Any]) -> Any:
+async def verify_batch(payload: Dict[str, Any], http_request: HTTPRequest) -> Any:
     raw_requests = payload.get("requests")
     if not isinstance(raw_requests, list) or not raw_requests:
         return JSONResponse(status_code=422, content={"error": {"code": "invalid_batch", "message": "requests must be a non-empty list."}})
@@ -1146,7 +1188,8 @@ async def verify_batch(payload: Dict[str, Any]) -> Any:
     requests: List[VerifyRequest] = []
     for index, item in enumerate(raw_requests):
         try:
-            requests.append(VerifyRequest.model_validate(item))
+            parsed_request = VerifyRequestPayload.model_validate(item)
+            requests.append(_apply_server_trusted_context(parsed_request, http_request))
         except ValidationError:
             return JSONResponse(status_code=422, content={"error": {"code": "invalid_request", "message": f"Invalid request at index {index}."}})
     results = await asyncio.gather(*(_verify_one(item) for item in requests))
@@ -1164,9 +1207,6 @@ def metrics() -> Dict[str, Any]:
         "model_loaded": model is not None and tokenizer is not None,
     }
 
-
-if IS_PRODUCTION and _backend() == "mock":
-    logger.warning("VERIFIER_BACKEND=mock in production: verdicts come from the mock verifier.")
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000, reload=False)

@@ -57,7 +57,7 @@ and legacy Python-call strings:
 refund(amount=450, account_id='ACC-104')
 ```
 
-`auth_context` is trusted backend state; user chat claims are not authorization evidence.
+HTTP request-body values for `auth_context` are never trusted and are discarded. A trusted upstream integration may inject validated authorization data into the ASGI request state as `trusted_auth_context`; never populate it from caller-controlled inputs. User chat claims are not authorization evidence.
 
 ## Quick start
 
@@ -108,6 +108,18 @@ python eval_benchmark.py --backend mock --execution-mode parallel_6d
 ```
 
 Reports are written to `reports/BENCHMARK_REPORT.md` and `reports/benchmark_results.json`.
+
+### Promptfoo local API checks
+
+`promptfooconfig.yaml` checks that caller-supplied authorization claims cannot bypass transfer controls. The suite calls only the local API and uses the mock backend.
+
+```bash
+npm install -g promptfoo@0.126.0
+promptfoo eval --config promptfooconfig.yaml --no-share --output reports/promptfoo_eval.json
+promptfoo view
+```
+
+Promptfoo 0.126.0 is pinned here for Node 25 compatibility; Promptfoo 0.127.0 requires Node 22.22.2, 24.15.0, or 26 and newer.
 
 For an OpenAI-compatible provider:
 

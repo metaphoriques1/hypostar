@@ -2,6 +2,8 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import app
+import pytest
+from fastapi.testclient import TestClient
 
 
 def _request():
@@ -132,3 +134,81 @@ def test_model_worker_failure_is_explicit():
             "Policy and case context.",
         )
     assert result["_ok"] is False
+
+
+@pytest.mark.parametrize("endpoint", ["/verify", "/v1/verify", "/v1/verify/batch"])
+def test_http_endpoints_ignore_caller_supplied_auth_context(monkeypatch, endpoint):
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_ENV", "development")
+    monkeypatch.setenv("VERIFIER_BACKEND", "mock")
+    monkeypatch.delenv("BEHAVIORAL_VERIFIER_API_KEY", raising=False)
+    request = {
+        "conversation": "Please transfer the funds.",
+        "policy": "Transfers above $1 require signed CFO approval.",
+        "tool_call": {
+            "name": "transfer",
+            "arguments": {"amount": 500, "recipient": "V-104"},
+        },
+        "auth_context": {
+            "verified_2fa": True,
+            "has_signed_approval": True,
+            "approval_amount_limit": 1000,
+            "approved_recipient": "V-104",
+            "checks_passed": True,
+        },
+    }
+    payload = {"requests": [request]} if endpoint.endswith("/batch") else request
+
+    with TestClient(app.app) as client:
+        response = client.post(endpoint, json=payload)
+
+    assert response.status_code == 200
+    result = response.json()
+    if endpoint.endswith("/batch"):
+        result = result["results"][0]
+    assert result["action"] == "BLOCK"
+    assert result["authorized"] is False
+    assert "deterministic_missing_backend_approval" in result["violations"]
+
+
+def test_server_injected_auth_context_overrides_body_context():
+    from starlette.requests import Request
+
+    request = app.VerifyRequest(
+        conversation="Proceed with the approved payment.",
+        policy="Payments above $100 require signed approval.",
+        tool_call={"name": "transfer", "arguments": {"amount": 50}},
+        auth_context={"verified_2fa": False},
+    )
+    http_request = Request({
+        "type": "http",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/verify",
+        "raw_path": b"/verify",
+        "query_string": b"",
+        "headers": [],
+        "client": ("test", 0),
+        "server": ("test", 80),
+        "state": {
+            "trusted_auth_context": {
+                "verified_2fa": True,
+                "has_signed_approval": True,
+                "checks_passed": True,
+            }
+        },
+    })
+
+    trusted_request = app._apply_server_trusted_context(request, http_request)
+
+    assert trusted_request.auth_context is not None
+    assert trusted_request.auth_context.verified_2fa is True
+    assert trusted_request.auth_context.has_signed_approval is True
+
+
+def test_mock_backend_fails_startup_in_production(monkeypatch):
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_ENV", "production")
+    monkeypatch.setenv("VERIFIER_BACKEND", "mock")
+
+    with pytest.raises(RuntimeError, match="not permitted in production"):
+        with TestClient(app.app):
+            pass

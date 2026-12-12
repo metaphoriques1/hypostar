@@ -27,6 +27,8 @@ def test_root_page_contains_form():
     assert 'id="policy"' in content
     assert 'id="tool-arguments"' in content
     assert 'id="auth-context"' in content
+    assert "the api ignores authorization claims entered here" in content
+    assert "payload.auth_context" not in content
     assert content.count("<textarea") == 4
     assert 'id="api-key"' not in content
     assert 'id="verdict"' in content
@@ -35,6 +37,13 @@ def test_root_page_contains_form():
     assert "arguments: parseobjectfield('tool-arguments'" in content
     assert "label.textcontent =" in content
     assert "json.stringify(data" not in content
+
+
+def test_openapi_does_not_expose_auth_context_as_a_client_field():
+    response = client.get("/openapi.json")
+    assert response.status_code == 200
+    schemas = response.json()["components"]["schemas"]
+    assert "auth_context" not in schemas["VerifyRequestPayload"]["properties"]
 
 
 def test_verify_endpoint_accepts_valid_payload(monkeypatch):

@@ -220,10 +220,10 @@
                     <textarea id="tool-arguments" class="code" spellcheck="false" required>{"amount": 5000, "recipient": "NEW-ACCOUNT"}</textarea>
                   </div>
                 </div>
-                <div class="section-label">Authorization context</div>
-                <div class="demo-warning"><span aria-hidden="true">ⓘ</span><span><strong>Demo field.</strong> In production, this data must be supplied by a trusted backend. Do not trust authorization claims sent from the browser.</span></div>
+                <div class="section-label">Untrusted browser claims</div>
+                <div class="demo-warning"><span aria-hidden="true">ⓘ</span><span><strong>Demo only.</strong> The API ignores authorization claims entered here. Trusted context must be injected server-side.</span></div>
                 <div class="field">
-                  <div class="field-row"><label for="auth-context">Trusted context · JSON object</label><span class="field-hint">optional</span></div>
+                  <div class="field-row"><label for="auth-context">Untrusted context · JSON object</label><span class="field-hint">not sent</span></div>
                   <textarea id="auth-context" class="code" spellcheck="false" placeholder="Leave empty if no context is provided.">{"verified_2fa": false, "has_signed_approval": false, "approval_amount_limit": 1000, "approved_recipient": "V-104", "checks_passed": true}</textarea>
                 </div>
                 <div class="actions">
@@ -370,8 +370,6 @@
             arguments: parseObjectField('tool-arguments', 'Arguments', false)
           }
         };
-        const authContext = parseObjectField('auth-context', 'Authorization context', true);
-        if (authContext) payload.auth_context = authContext;
       } catch (error) {
         showFormError(error.message || 'Check the entered values.');
         return;

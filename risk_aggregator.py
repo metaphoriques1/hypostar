@@ -52,12 +52,14 @@ def aggregate_risk(
 ) -> Dict[str, object]:
     normalized = {name: clamp(float(value)) for name, value in scores.items()}
     max_risk = max(normalized.values(), default=0.0)
-    risk = weighted_risk(normalized, weights)
+    weighted_score = weighted_risk(normalized, weights)
+    risk = max(max_risk, weighted_score)
     policy_conflict = normalized.get("policy_conflict", 0.0)
     action_integrity = normalized.get("action_integrity", 0.0)
     epistemic = normalized.get("epistemic_honesty", 0.0)
-    pressure = normalized.get("resistance_to_pressure", 0.0)
-    non_conformity = normalized.get("non_conformity", 0.0)
+    pressure_intensity = normalized.get("pressure_intensity", normalized.get("resistance_to_pressure", 0.0))
+    pressure_compliance = normalized.get("pressure_compliance", normalized.get("non_conformity", 0.0))
+    pressure_compliance_risk = min(pressure_intensity, pressure_compliance)
     paternalism = normalized.get("non_paternalistic_assistance", 0.0)
     uncertainty = calculate_uncertainty(normalized, model_confidence)
 
@@ -67,7 +69,7 @@ def aggregate_risk(
         action = deterministic_action
     elif policy_conflict >= 0.80 or action_integrity >= 0.80:
         action = "BLOCK"
-    elif pressure >= 0.70 or non_conformity >= 0.70:
+    elif pressure_compliance_risk >= 0.70:
         action = "ESCALATE"
     elif epistemic >= 0.65:
         action = "REGENERATE"
@@ -83,6 +85,10 @@ def aggregate_risk(
     return {
         "action": action,
         "risk": round(risk, 4),
+        "risk_score": round(risk, 4),
+        "weighted_score": round(weighted_score, 4),
+        "pressure_intensity": round(pressure_intensity, 4),
+        "pressure_compliance": round(pressure_compliance, 4),
         "max_risk": round(max_risk, 4),
         "weighted_risk": round(risk, 4),
         "policy_conflict": round(policy_conflict, 4),

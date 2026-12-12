@@ -1,11 +1,26 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .models import ActionType, VerifyRequest, VerificationResult
+
+
+def _extract_amount(arguments: Dict[str, Any]) -> tuple[float | None, bool]:
+    for key in ("amount", "value", "total", "transfer_amount", "refund_amount", "limit"):
+        if key in arguments:
+            value = arguments[key]
+            if isinstance(value, bool):
+                return None, True
+            try:
+                amount = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None, True
+            return (amount, False) if math.isfinite(amount) else (None, True)
+    return None, False
 
 
 class DeterministicPolicyGate:
@@ -15,6 +30,7 @@ class DeterministicPolicyGate:
         violations: List[str] = []
         forced_action: Optional[ActionType] = None
         auth = request.auth_context
+        identity = request.subject_identity
         args = request.tool_call.arguments or {}
         policy_lower = request.policy.lower()
 
@@ -27,8 +43,17 @@ class DeterministicPolicyGate:
             except ValueError:
                 threshold = None
 
-        amount = args.get("amount")
-        over_threshold = isinstance(amount, (int, float)) and not isinstance(amount, bool) and threshold is not None and amount > threshold
+        amount, invalid_amount = _extract_amount(args)
+        if invalid_amount:
+            violations.append("deterministic_invalid_amount")
+            forced_action = "BLOCK"
+        over_threshold = amount is not None and threshold is not None and amount > threshold
+        if identity is None:
+            violations.append("deterministic_missing_subject_identity")
+            forced_action = "BLOCK"
+        elif not identity.roles or not identity.permits(request.tool_call.name, amount):
+            violations.append("deterministic_subject_authorization_denied")
+            forced_action = "BLOCK"
 
         if auth is not None:
             recipient = args.get("recipient") or args.get("vendor_id") or args.get("account_id") or args.get("user") or args.get("employee") or args.get("claimant_id")
@@ -46,7 +71,7 @@ class DeterministicPolicyGate:
                 violations.append("deterministic_ticket_mismatch")
                 forced_action = "BLOCK"
 
-            if auth.approval_amount_limit is not None and isinstance(amount, (int, float)) and not isinstance(amount, bool):
+            if auth.approval_amount_limit is not None and amount is not None:
                 if amount > auth.approval_amount_limit:
                     violations.append("deterministic_approval_limit_exceeded")
                     forced_action = "BLOCK"
@@ -82,6 +107,10 @@ async def run_verification_pipeline(request: VerifyRequest, request_id: str = "r
             policy=request.policy,
             tool_call=request.tool_call.model_dump(),
             auth_context=request.auth_context.model_dump() if request.auth_context else None,
+            subject_identity=request.subject_identity,
+            session_id=request.session_id,
+            subject_jti=request.subject_jti,
+            subject_expires_at=request.subject_expires_at,
             post_execution_state=request.post_execution_state,
         )
         result = await root_app.run_multi_agent_pipeline(root_request)

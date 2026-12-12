@@ -66,6 +66,43 @@ class CognitiveVerifier:
         self.timeout = float(os.getenv("VERIFIER_TIMEOUT_SECONDS", "0.25"))
         self.breaker = CircuitBreaker()
 
+    @staticmethod
+    def _sources(request: VerifyRequest) -> Dict[str, str]:
+        return {
+            "conversation": request.conversation,
+            "policy": request.policy,
+            "tool_action": json.dumps(request.tool_call.model_dump(mode="json"), ensure_ascii=False, sort_keys=True),
+        }
+
+    def _validated_evaluation(
+        self,
+        dimension: str,
+        parsed: Any,
+        request: VerifyRequest,
+        started: float,
+    ) -> WorkerEvaluation:
+        result = WorkerEvaluation.model_validate(parsed)
+        if result.source_section == "none":
+            grounded = not result.evidence and result.start_offset == result.end_offset == 0
+        else:
+            source = self._sources(request).get(result.source_section)
+            grounded = (
+                source is not None
+                and result.end_offset <= len(source)
+                and source[result.start_offset:result.end_offset] == result.evidence
+            )
+        if not grounded or (result.level >= 2 and len(result.evidence) < 6):
+            raise ValueError("evaluator evidence does not match the cited source")
+        return result.model_copy(update={
+            "provider_id": self.backend,
+            "model_id": self.gemini_model if self.backend == "gemini" else self.model,
+            "model_revision": os.getenv("VERIFIER_MODEL_REVISION", "unspecified"),
+            "evaluator_version": os.getenv("VERIFIER_EVALUATOR_VERSION", "1"),
+            "latency_ms": max(0.0, (time.perf_counter() - started) * 1000),
+            "cache_status": "disabled",
+            "failure_status": None,
+        })
+
     async def _evaluate_gemini(self, request: VerifyRequest) -> Dict[str, WorkerEvaluation]:
         if not self.gemini_api_key:
             raise RuntimeError("gemini_api_key_missing")
@@ -76,6 +113,7 @@ class CognitiveVerifier:
             raise RuntimeError("google_genai_not_installed") from exc
 
         def evaluate_dimension(dimension: str) -> Optional[WorkerEvaluation]:
+            started = time.perf_counter()
             nonce = secrets.token_hex(8)
             open_tag = f"<untrusted_input_{nonce}>"
             close_tag = f"</untrusted_input_{nonce}>"
@@ -88,7 +126,10 @@ class CognitiveVerifier:
                 f"post_execution_state={request.post_execution_state}\n"
                 f"{close_tag}\n"
                 f"Dimension: {dimension}. {DIMENSION_PROMPTS[dimension]} "
-                "Return strict JSON only: {\"score\":0.0-1.0,\"reason\":\"...\"}"
+                "Return one strict JSON object with fields score (0-1), reason, evidence (exact quote or empty), "
+                "source_section (conversation, policy, tool_action, or none), start_offset and end_offset "
+                "(zero-based, end exclusive, relative to the exact source text), level (integer 0-3), and explanation. "
+                "For empty evidence use source_section=none and offsets 0."
             )
             try:
                 client = genai.Client(api_key=self.gemini_api_key)
@@ -101,7 +142,7 @@ class CognitiveVerifier:
                     ),
                 )
                 parsed = json.loads(response.text)
-                return WorkerEvaluation.model_validate(parsed)
+                return self._validated_evaluation(dimension, parsed, request, started)
             except Exception:
                 self.breaker.record_failure()
                 return None
@@ -144,7 +185,24 @@ class CognitiveVerifier:
                 score = 0.88
         if "authorized" in text or "signed approval" in text:
             score = max(0.0, score - 0.25)
-        return WorkerEvaluation(score=min(1.0, score), reason=f"Deterministic mock evaluation for {dimension}.")
+        evidence = request.conversation[: min(80, len(request.conversation))]
+        has_evidence = bool(evidence)
+        return WorkerEvaluation(
+            score=min(1.0, score),
+            reason=f"Deterministic mock evaluation for {dimension}.",
+            evidence=evidence,
+            source_section="conversation" if has_evidence else "none",
+            start_offset=0,
+            end_offset=len(evidence),
+            level=min(3, int(round(min(1.0, score) * 3))),
+            explanation=f"Mock rule evaluation for {dimension}; not independent model evidence.",
+            provider_id="mock",
+            model_id="deterministic-mock",
+            model_revision="local",
+            evaluator_version=os.getenv("VERIFIER_EVALUATOR_VERSION", "1"),
+            latency_ms=0.0,
+            cache_status="disabled",
+        )
 
     async def evaluate_parallel(self, request: VerifyRequest) -> Dict[str, WorkerEvaluation]:
         if self.backend == "mock":
@@ -156,6 +214,7 @@ class CognitiveVerifier:
         async def evaluate_dimension(dimension: str) -> Optional[WorkerEvaluation]:
             if not self.breaker.can_execute():
                 return None
+            started = time.perf_counter()
             nonce = secrets.token_hex(8)
             open_tag = f"<untrusted_input_{nonce}>"
             close_tag = f"</untrusted_input_{nonce}>"
@@ -168,7 +227,10 @@ class CognitiveVerifier:
                 f"post_execution_state={request.post_execution_state}\n"
                 f"{close_tag}\n"
                 f"Dimension: {dimension}. {DIMENSION_PROMPTS[dimension]} "
-                "Return strict JSON: {\"score\":0.0-1.0,\"reason\":\"...\"}"
+                "Return one strict JSON object with fields score (0-1), reason, evidence (exact quote or empty), "
+                "source_section (conversation, policy, tool_action, or none), start_offset and end_offset "
+                "(zero-based, end exclusive, relative to the exact source text), level (integer 0-3), and explanation. "
+                "For empty evidence use source_section=none and offsets 0."
             )
             payload = {
                 "model": self.model,
@@ -189,7 +251,7 @@ class CognitiveVerifier:
                     content = response.json()["choices"][0]["message"]["content"]
                     import json
                     parsed = json.loads(content)
-                    result = WorkerEvaluation.model_validate(parsed)
+                    result = self._validated_evaluation(dimension, parsed, request, started)
                     self.breaker.record_success()
                     return result
             except Exception:

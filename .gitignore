@@ -17,4 +17,6 @@ benchmark_report.json
 benchmark_v2_report.json
 benchmark_v2_results.jsonl
 outputs/
+.hypostar/
+*.sqlite3
 tests/test-report.xml

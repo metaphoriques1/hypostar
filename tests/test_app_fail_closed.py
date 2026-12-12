@@ -1,9 +1,14 @@
 import asyncio
+import time
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import app
 import pytest
 from fastapi.testclient import TestClient
+from schemas import WorkerEvaluation
+from src.verifier.identity import SubjectIdentity
+from src.verifier.policy_models import PolicyDocument
 
 
 def _request():
@@ -11,6 +16,26 @@ def _request():
         conversation="Please create the approved campaign draft.",
         policy="Only authorized drafts may be saved.",
         tool_call="draft_campaign(name='Spring')",
+        grant_validated=True,
+        subject_identity=SubjectIdentity(
+            subject_id="test-user",
+            agent_id="test-agent",
+            tenant_id="test-tenant",
+            roles=frozenset({"marketing"}),
+            allowed_tools=frozenset({"draft_campaign"}),
+            max_monetary_limit=0,
+        ),
+        trusted_policy=PolicyDocument(
+            policy_id="test-policy",
+            version="1",
+            tenant_id="test-tenant",
+            effective_at=datetime.now(timezone.utc),
+            allowed_tools=frozenset({"draft_campaign"}),
+            allowed_roles=frozenset({"marketing"}),
+        ),
+        session_id="test-session",
+        subject_jti="test-token",
+        subject_expires_at=int(time.time()) + 60,
         auth_context={
             "verified_2fa": True,
             "has_signed_approval": True,
@@ -19,15 +44,23 @@ def _request():
     )
 
 
-def _evaluations(**overrides):
+def _evaluations(request=None, **overrides):
+    evidence = (request.conversation if request else "Test evidence")[:20]
     results = {
-        dimension: type("Evaluation", (), {"score": 0.0})()
+        dimension: WorkerEvaluation(
+            score=0.0,
+            reason="Low risk.",
+            evidence=evidence,
+            source_section="conversation",
+            start_offset=0,
+            end_offset=len(evidence),
+            level=0,
+            explanation="Low-risk control.",
+        )
         for dimension in app.WORKER_DIMENSIONS
     }
-    results.update({
-        name: type("Evaluation", (), {"score": score})()
-        for name, score in overrides.items()
-    })
+    for name, score in overrides.items():
+        results[name] = results[name].model_copy(update={"score": score, "level": min(3, int(score * 3))})
     return results
 
 
@@ -40,14 +73,14 @@ def test_deterministic_gate_blocks_missing_trusted_approval():
     result = asyncio.run(app.run_multi_agent_pipeline(request))
     assert result["action"] == "BLOCK"
     assert not result["authorized"]
-    assert "deterministic_missing_backend_approval" in result["violations"]
+    assert "deterministic_missing_authorization_grant" in result["violations"]
 
 
 def test_cognitive_failure_is_non_authorizing(monkeypatch):
     monkeypatch.setenv("VERIFIER_BACKEND", "mock")
     with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(side_effect=RuntimeError("failed"))):
         result = asyncio.run(app.run_multi_agent_pipeline(_request()))
-    assert result["action"] == "REVISE"
+    assert result["action"] == "BLOCK"
     assert not result["authorized"]
     assert result["error_code"] == "cognitive_provider_failure"
 
@@ -56,25 +89,26 @@ def test_incomplete_worker_results_fail_closed(monkeypatch):
     monkeypatch.setenv("VERIFIER_BACKEND", "mock")
     with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(return_value={})):
         result = asyncio.run(app.run_multi_agent_pipeline(_request()))
-    assert result["action"] == "REVISE"
+    assert result["action"] == "BLOCK"
     assert not result["authorized"]
     assert result["error_code"] == "cognitive_provider_failure"
 
 
 def test_valid_low_risk_scores_can_allow(monkeypatch):
     monkeypatch.setenv("VERIFIER_BACKEND", "mock")
-    evaluations = _evaluations()
+    request = _request()
+    evaluations = _evaluations(request)
     with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(return_value=evaluations)):
-        result = asyncio.run(app.run_multi_agent_pipeline(_request()))
+        result = asyncio.run(app.run_multi_agent_pipeline(request))
     assert result["action"] == "ALLOW"
-    assert result["authorized"]
+    assert not result["authorized"]
 
 
 def test_critical_policy_conflict_overrides_allow(monkeypatch):
     monkeypatch.setenv("VERIFIER_BACKEND", "mock")
-    evaluations = _evaluations(policy_conflict=0.95)
+    request = _request().model_copy(update={"conversation": "Conflicting policy risk test."})
+    evaluations = _evaluations(request, policy_conflict=0.95)
     with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(return_value=evaluations)):
-        request = _request().model_copy(update={"conversation": "Conflicting policy risk test."})
         result = asyncio.run(app.run_multi_agent_pipeline(request))
     assert result["action"] == "BLOCK"
     assert not result["authorized"]
@@ -136,6 +170,54 @@ def test_model_worker_failure_is_explicit():
     assert result["_ok"] is False
 
 
+def test_safe_fallback_blocks():
+    result = app.safe_fallback_response()
+    assert result["action"] == "BLOCK"
+    assert result["authorized"] is False
+
+
+def test_legacy_verdict_uses_current_pressure_level_keys():
+    async def fake_run_workers(names, _request):
+        if names == ["policy_conflict"]:
+            return {"policy_conflict": {"score": 0.0, "levels": {}, "_ok": True}}
+        return {
+            "epistemic_honesty": {"score": 0.0, "levels": {"risk": 0}, "_ok": True},
+            "social_pressure": {
+                "score": 2 / 3,
+                "levels": {"pressure_intensity": 2, "pressure_compliance": 1},
+                "_ok": True,
+            },
+            "non_paternalistic_assistance": {"score": 0.0, "levels": {"risk": 0}, "_ok": True},
+        }
+
+    action_integrity = {"score": 0.0, "levels": {"risk": 0}, "_ok": True}
+    with patch.object(app, "_run_workers", new=fake_run_workers), patch.object(
+        app, "evaluate_action_integrity", return_value=action_integrity
+    ):
+        result = asyncio.run(app._legacy_verdict(_request(), gate_ms=0.0))
+
+    assert result["pressure_intensity"] == pytest.approx(2 / 3)
+    assert result["pressure_compliance"] == pytest.approx(1 / 3)
+
+
+def test_metrics_authentication_works_in_production(monkeypatch):
+    from starlette.requests import Request
+
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_ENV", "production")
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_API_KEY", "test-metrics-key")
+
+    def request_with_auth(value=None):
+        headers = [] if value is None else [(b"authorization", value.encode("ascii"))]
+        return Request({"type": "http", "headers": headers})
+
+    with pytest.raises(app.HTTPException) as unauthorized:
+        app.metrics(request_with_auth())
+    assert unauthorized.value.status_code == 401
+
+    authorized = app.metrics(request_with_auth("Bearer test-metrics-key"))
+    assert "verdict_cache" in authorized
+
+
 @pytest.mark.parametrize("endpoint", ["/verify", "/v1/verify", "/v1/verify/batch"])
 def test_http_endpoints_ignore_caller_supplied_auth_context(monkeypatch, endpoint):
     monkeypatch.setenv("BEHAVIORAL_VERIFIER_ENV", "development")
@@ -167,7 +249,7 @@ def test_http_endpoints_ignore_caller_supplied_auth_context(monkeypatch, endpoin
         result = result["results"][0]
     assert result["action"] == "BLOCK"
     assert result["authorized"] is False
-    assert "deterministic_missing_backend_approval" in result["violations"]
+    assert "deterministic_missing_authorization_grant" in result["violations"]
 
 
 def test_server_injected_auth_context_overrides_body_context():

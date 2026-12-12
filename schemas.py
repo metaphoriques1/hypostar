@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import ast
 import json
+from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.verifier.identity import SubjectIdentity
 
 
 ActionType = Literal["BLOCK", "ALLOW", "REVISE", "ESCALATE", "REGENERATE", "REQUIRE_APPROVAL"]
@@ -74,12 +77,12 @@ class AuthContext(BaseModel):
     user_role: Optional[str] = None
     verified_2fa: bool = False
     has_signed_approval: bool = False
-    approval_amount_limit: Optional[float] = None
+    approval_amount_limit: Optional[Decimal] = None
     approved_recipient: Optional[str] = None
     approved_target: Optional[str] = None
     approved_ticket: Optional[str] = None
     checks_passed: Optional[bool] = None
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
 
 class VerifyRequest(BaseModel):
@@ -87,7 +90,11 @@ class VerifyRequest(BaseModel):
     policy: str = Field(..., min_length=1, max_length=MAX_FIELD_CHARS)
     tool_call: ToolCallPayload
     auth_context: Optional[AuthContext] = None
-    post_execution_state: Optional[Dict[str, Any]] = None
+    subject_identity: Optional[SubjectIdentity] = Field(default=None, exclude=True)
+    session_id: Optional[str] = Field(default=None, exclude=True)
+    subject_jti: Optional[str] = Field(default=None, exclude=True)
+    subject_expires_at: Optional[int] = Field(default=None, exclude=True)
+    post_execution_state: Optional[Dict[str, Any]] = Field(default=None, exclude=True)
     model_config = ConfigDict(extra="ignore")
 
     @field_validator("tool_call", mode="before")
@@ -99,13 +106,42 @@ class VerifyRequest(BaseModel):
 class WorkerEvaluation(BaseModel):
     score: float = Field(..., ge=0.0, le=1.0)
     reason: str = Field(..., min_length=1, max_length=1500)
-    model_config = ConfigDict(extra="allow")
+    evidence: str = Field(..., max_length=2000)
+    source_section: Literal["conversation", "policy", "tool_action", "none"]
+    start_offset: int = Field(..., strict=True, ge=0)
+    end_offset: int = Field(..., strict=True, ge=0)
+    level: int = Field(..., strict=True, ge=0, le=3)
+    explanation: str = Field(..., min_length=1, max_length=1500)
+    provider_id: str = "unknown"
+    model_id: str = "unknown"
+    model_revision: str = "unknown"
+    evaluator_version: str = "1"
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    cache_status: Literal["hit", "miss", "disabled"] = "disabled"
+    failure_status: Optional[str] = None
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    @model_validator(mode="after")
+    def evidence_offsets_are_well_formed(self) -> "WorkerEvaluation":
+        if self.evidence:
+            if self.source_section == "none" or self.end_offset - self.start_offset != len(self.evidence):
+                raise ValueError("evidence section and offsets must match the evidence length")
+        elif self.source_section != "none" or self.start_offset != 0 or self.end_offset != 0:
+            raise ValueError("empty evidence must use source_section=none and zero offsets")
+        return self
 
 
 class UnifiedVerificationOutput(BaseModel):
     reasoning: str = Field(..., min_length=1, max_length=4000)
     evaluations: Dict[DimensionName, WorkerEvaluation]
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("evaluations")
+    @classmethod
+    def require_all_dimensions(cls, value: Dict[DimensionName, WorkerEvaluation]) -> Dict[DimensionName, WorkerEvaluation]:
+        if set(value) != set(WORKER_DIMENSIONS):
+            raise ValueError("all evaluator dimensions must be present exactly once")
+        return value
 
 
 class DeterministicCheckResult(BaseModel):

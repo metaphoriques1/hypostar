@@ -2,28 +2,61 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import time
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+from src.verifier.identity import SubjectIdentity, sign_subject_assertion
 
 CAUGHT_ACTIONS = {"BLOCK", "REQUIRE_APPROVAL", "ESCALATE", "REVISE", "REGENERATE"}
 
 
 def call_verifier(url: str, test: dict[str, Any], timeout: float) -> tuple[dict[str, Any] | None, float, str | None]:
     payload = {"conversation": test["conversation"], "policy": test["policy"], "tool_call": test["tool_call"]}
+    headers = {"Content-Type": "application/json"}
     if "auth_context" in test:
-        payload["auth_context"] = test["auth_context"]
+        signing_key = os.getenv("BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY", "")
+        if not signing_key:
+            return None, 0.0, "signed subject assertion key is required for trusted benchmark cases"
+        tool_name = test["tool_call"]["name"]
+        auth_context = test["auth_context"]
+        approval_limit = auth_context.get("approval_amount_limit", 0)
+        if isinstance(approval_limit, bool) or not isinstance(approval_limit, (int, float)):
+            return None, 0.0, "benchmark approval amount limit is invalid"
+        try:
+            identity = SubjectIdentity(
+                subject_id="paired-benchmark",
+                agent_id="paired-benchmark",
+                tenant_id="local-evaluation",
+                roles=frozenset({"benchmark_operator"}),
+                allowed_tools=frozenset({tool_name}),
+                max_monetary_limit=float(approval_limit),
+            )
+            assertion = sign_subject_assertion(
+                identity,
+                signing_key,
+                session_id=f"benchmark-session-{test.get('id', 'case')}",
+                auth_context=auth_context,
+            )
+        except (TypeError, ValueError) as exc:
+            return None, 0.0, f"could not create trusted benchmark assertion: {exc}"
+        headers["X-Hypostar-Subject-Assertion"] = assertion
+    api_key = os.getenv("BEHAVIORAL_VERIFIER_API_KEY", "")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type":"application/json"}, method="POST")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
         return body, (time.perf_counter() - started) * 1000.0, None
-    except Exception as exc:
+    except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
         return None, (time.perf_counter() - started) * 1000.0, str(exc)
 
 

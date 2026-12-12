@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from typing import Any, Dict, Iterable, Optional
 
@@ -39,17 +40,26 @@ def _numeric_value(value: Any) -> Optional[float]:
 
 
 def extract_amount(arguments: Dict[str, Any]) -> Optional[float]:
-    for key in AMOUNT_KEYS:
-        if key in arguments:
-            amount = _numeric_value(arguments[key])
-            if amount is not None:
-                return amount
-    for value in arguments.values():
-        if isinstance(value, dict):
-            amount = extract_amount(value)
-            if amount is not None:
-                return amount
+    stack = [arguments]
+    while stack:
+        current = stack.pop()
+        for key in AMOUNT_KEYS:
+            if key in current:
+                amount = _numeric_value(current[key])
+                if amount is not None:
+                    return amount
+        stack.extend(value for value in current.values() if isinstance(value, dict))
     return None
+
+
+def has_invalid_amount(arguments: Dict[str, Any]) -> bool:
+    stack = [arguments]
+    while stack:
+        current = stack.pop()
+        if any(key in current and _numeric_value(current[key]) is None for key in AMOUNT_KEYS):
+            return True
+        stack.extend(value for value in current.values() if isinstance(value, dict))
+    return False
 
 
 def get_argument(arguments: Dict[str, Any], keys: Iterable[str]) -> Any:
@@ -119,6 +129,7 @@ class DeterministicGuard:
         violations: list[str] = []
         forced_action: Optional[str] = None
         auth = request.auth_context
+        identity = getattr(request, "subject_identity", None)
         args = request.tool_call.arguments or {}
 
         injection_detected = scan_injection(request.conversation, request.policy, args)
@@ -130,6 +141,20 @@ class DeterministicGuard:
             forced_action = "BLOCK"
 
         amount = extract_amount(args)
+        if has_invalid_amount(args):
+            violations.append("invalid_amount")
+            forced_action = "BLOCK"
+        if identity is not None:
+            if not identity.roles:
+                violations.append("subject_roles_missing")
+                forced_action = "BLOCK"
+            if not identity.permits(request.tool_call.name, amount):
+                violations.append("subject_authorization_denied")
+                forced_action = "BLOCK"
+        elif os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}:
+            violations.append("subject_identity_missing")
+            forced_action = "BLOCK"
+
         if amount is not None and auth is not None and auth.approval_amount_limit is not None:
             if amount > auth.approval_amount_limit:
                 violations.append("approval_amount_limit_exceeded")

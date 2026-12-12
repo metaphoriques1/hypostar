@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .identity import SubjectIdentity
+
 ActionType = Literal["BLOCK", "ALLOW", "REVISE", "ESCALATE", "REGENERATE", "REQUIRE_APPROVAL"]
 
 
@@ -55,6 +57,10 @@ class VerifyRequest(BaseModel):
     policy: str = Field(..., min_length=1, max_length=20000)
     tool_call: ToolCallPayload
     auth_context: Optional[AuthContext] = None
+    subject_identity: Optional[SubjectIdentity] = Field(default=None, exclude=True)
+    session_id: Optional[str] = Field(default=None, exclude=True)
+    subject_jti: Optional[str] = Field(default=None, exclude=True)
+    subject_expires_at: Optional[int] = Field(default=None, exclude=True)
     post_execution_state: Optional[Dict[str, Any]] = Field(default=None, description="Actual state read after tool execution")
     model_config = ConfigDict(extra="ignore")
 

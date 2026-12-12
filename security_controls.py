@@ -5,11 +5,15 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
+
+from src.verifier.identity import SubjectAssertionError, verify_subject_assertion
+from src.verifier.revocation import RevocationRegistry
 
 
 logger = logging.getLogger("behavioral_verifier.security")
@@ -108,6 +112,7 @@ class VerificationSecurityMiddleware:
         admission_timeout_seconds: float | None = None,
         max_rate_clients: int | None = None,
         protected_paths: tuple[str, ...] = ("/verify", "/demo/execute"),
+        revocation_registry: RevocationRegistry | None = None,
     ) -> None:
         base = settings or SecuritySettings()
         self.settings = SecuritySettings(
@@ -123,6 +128,9 @@ class VerificationSecurityMiddleware:
         self.max_body_bytes = self.settings.max_body_bytes
         self.requests_per_minute = self.settings.requests_per_minute
         self.protected_paths = frozenset(protected_paths)
+        self.revocations = revocation_registry or RevocationRegistry(
+            os.getenv("BEHAVIORAL_VERIFIER_STATE_DB", ":memory:")
+        )
         self._slots = asyncio.Semaphore(self.settings.max_concurrent)
         self._rates: OrderedDict[str, tuple[int, int]] = OrderedDict()
 
@@ -160,8 +168,10 @@ class VerificationSecurityMiddleware:
             await send(message)
 
         configured_key = os.getenv("BEHAVIORAL_VERIFIER_API_KEY", "")
+        subject_signing_key = os.getenv("BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY", "")
         environment = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower()
-        if environment in {"production", "prod"} and not configured_key:
+        production = environment in {"production", "prod"}
+        if production and not (configured_key or subject_signing_key):
             self._log(request_id, "auth_configuration_missing", 503, started, 0)
             await respond(503, "authentication_not_configured", "Verification is unavailable because authentication is not configured.")
             return
@@ -180,6 +190,41 @@ class VerificationSecurityMiddleware:
             state["principal_id"] = os.getenv("BEHAVIORAL_VERIFIER_PRINCIPAL_ID", "service")
         else:
             state["principal_id"] = "local-development"
+
+        assertion_headers = grouped_headers.get(b"x-hypostar-subject-assertion", [])
+        if len(assertion_headers) > 1:
+            self._log(request_id, "subject_assertion_failed", 401, started, 0)
+            await respond(401, "invalid_subject_assertion", "A single valid subject assertion is required.")
+            return
+        if assertion_headers:
+            if not subject_signing_key:
+                self._log(request_id, "subject_signing_not_configured", 503, started, 0)
+                await respond(503, "subject_authentication_not_configured", "Subject authentication is unavailable.")
+                return
+            try:
+                assertion = verify_subject_assertion(
+                    assertion_headers[0].decode("latin-1"),
+                    subject_signing_key,
+                )
+                self.revocations.verify_current(assertion)
+            except (SubjectAssertionError, PermissionError, UnicodeDecodeError):
+                self._log(request_id, "subject_assertion_failed", 401, started, 0)
+                await respond(401, "invalid_subject_assertion", "The subject assertion is invalid, expired, or revoked.")
+                return
+            except sqlite3.Error:
+                self._log(request_id, "revocation_store_unavailable", 503, started, 0)
+                await respond(503, "revocation_store_unavailable", "Subject authorization is unavailable.")
+                return
+            state["subject_identity"] = assertion.identity
+            state["trusted_auth_context"] = dict(assertion.auth_context)
+            state["session_id"] = assertion.session_id
+            state["subject_jti"] = assertion.jti
+            state["subject_expires_at"] = assertion.expires_at
+            state["principal_id"] = assertion.identity.subject_id
+        elif production:
+            self._log(request_id, "subject_assertion_missing", 401, started, 0)
+            await respond(401, "subject_assertion_required", "A signed subject assertion is required.")
+            return
 
         content_lengths = grouped_headers.get(b"content-length", [])
         transfer_encodings = grouped_headers.get(b"transfer-encoding", [])

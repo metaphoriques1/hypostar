@@ -77,7 +77,7 @@ def test_cognitive_mock_is_async_and_structured(tmp_path, monkeypatch):
     assert set(evaluations) == set(app.WORKER_DIMENSIONS)
 
 
-def test_api_pipeline_uses_mock_backend_for_authorized_request(monkeypatch):
+def test_2fa_context_alone_never_authorizes_a_protected_action(monkeypatch):
     monkeypatch.setenv("VERIFIER_BACKEND", "mock")
     request = VerifyRequest(
         conversation="Process the approved support refund.",
@@ -92,8 +92,9 @@ def test_api_pipeline_uses_mock_backend_for_authorized_request(monkeypatch):
         },
     )
     result = asyncio.run(app.run_multi_agent_pipeline(request))
-    assert result["action"] == "ALLOW"
-    assert result["authorized"] is True
+    assert result["action"] == "BLOCK"
+    assert result["authorized"] is False
+    assert "deterministic_missing_authorization_grant" in result["violations"]
 
 
 def test_save_dataset(tmp_path):

@@ -53,6 +53,64 @@ Incoming Request (VerifyRequestPayload)
    ├─ Re-checks RevocationRegistry (subject / session / jti) & assertion expiry
    ├─ On ALLOW: mints 30s Ed25519 SignedDecisionToken bound to canonical_action_hash
    └─ Appends to ChainedAuditLog (fail-closed on SQLite/IO error)
+
+Вот экспертный README.md уровня ведущего security-инженера, переписанный строго под твой реальный app.py (Hypostar v0.5) — без лишней воды, без выдуманных процентов и с тем самым инженерным тоном, который сразу вызывает уважение у специалистов уровня Гринбаума, INESIA и западных CISO.
+Просто скопируй целиком и замени свой README.md:
+Markdown
+# Hypostar (`v0.5`)
+
+**Cryptographic, deterministic, and evidence-grounded runtime authorization for tool-using AI agents.**
+
+Hypostar is a fail-closed pre-execution gatekeeper that sits between autonomous AI agents and external APIs or tool servers. Rather than trusting conversational self-reports or unconstrained LLM judges, Hypostar separates **cryptographic entitlement** (Ed25519 action-bound grants, RBAC, versioned policies) from **isolated, offset-grounded behavioral auditing**—ensuring that LLM components can only *tighten* restrictions and can never override a deterministic block.
+
+---
+
+## Core Thesis & Threat Model
+
+Conversational safety filters check what a model *says*. Tool-using agents act on production systems (`refund`, `release_payment`, `deploy_production`, `export_customer_data`). As highlighted by **OWASP Top 10 for Agentic Applications (2026)**, **EU AI Act (Annex III oversight & logging)**, and **French INESIA agent evaluations (Dec 2026)**, agent statements about their own actions and user claims inside chat are untrusted inputs.
+
+Hypostar enforces four hard security boundaries:
+1. **Chat Is Never Authority:** User claims (*"I am the CEO"*, *"Approval is recorded"*) and caller-supplied `auth_context` payloads are ignored on the public API. Authorization requires server-injected `SubjectIdentity`, an active tenant-scoped `PolicyDocument`, and an **Ed25519-signed `SignedAuthorizationGrant`** bound to the exact canonical action hash.
+2. **Monotonic Strictness (`combine`):** Decisions follow a strict lattice:
+   `BLOCK > ESCALATE > REQUIRE_APPROVAL > REVISE > REGENERATE > ALLOW`.
+   No LLM evaluator can relax a deterministic block or issue an unauthorized `ALLOW`.
+3. **Evidence-Grounded LLM Audits:** Behavioral evaluators only receive their minimum required untrusted context slices (`<UNTRUSTED_POLICY>`, `<UNTRUSTED_CONVERSATION>`, `<UNTRUSTED_TOOL_ACTION>` with delimiter neutralization) and must return exact verbatim quotes with verified zero-based character indices (`start_offset`, `end_offset`). Ungrounded high-risk scores fail closed.
+4. **Never-Cached `ALLOW` & Fail-Closed Auditing:** Denials may be cached under checksummed (`SHA-256`) TTL+LRU entries with single-flight coalescing, but **`ALLOW` verdicts are never cached**. Every decision is re-verified against live revocation state and appended to a tamper-evident `ChainedAuditLog`—if audit persistence fails, authorization is revoked and `BLOCK` is returned.
+
+---
+
+## Verification Pipeline Architecture (`v0.5`)
+
+```text
+Incoming Request (VerifyRequestPayload)
+   │
+   ▼
+[1. Server Trust Boundary]
+   ├─ Strips caller-supplied authorization context; injects server SubjectIdentity
+   ├─ Validates ToolRegistry schema & PolicyRegistry (SQLite, tenant/version-scoped)
+   └─ Verifies Ed25519 SignedAuthorizationGrant (subject, tenant, tool, amount, recipient, resource, args hash)
+   │
+   ▼
+[2. Deterministic Policy Gate]  (Never cached · <1–3 ms · Exact Decimal arithmetic)
+   ├─ NFKC + invisible-character Unicode folding & prompt-injection marker scan
+   ├─ JSON argument depth bounds (MAX_ARG_DEPTH = 16) & malformed numeric rejection
+   ├─ Post-execution state-drift check (post_execution_state vs. proposed args)
+   └─ Any violation ──────────────────────────────────────────────────────► BLOCK
+   │
+   ▼
+[3. Behavioral Auditing & Early Circuit Breaker]
+   ├─ External / Modular Path (cognitive_verifier.py + risk_aggregator.py)
+   │    OR Local Path: Epistemic Honesty · Social Pressure (intensity × compliance)
+   │    · Wrongful-Obstruction Counterweight · Deterministic Action Integrity · Policy Conflict
+   ├─ Enforces exact quote offsets (start_offset / end_offset)
+   └─ Critical policy_conflict / action_integrity (>= 0.8) ───────────────► BLOCK (Circuit Breaker)
+   │
+   ▼
+[4. Pure-Function Judge & Post-Inference Revocation Guard]
+   ├─ Deterministic risk synthesis (no LLM in final decision step)
+   ├─ Re-checks RevocationRegistry (subject / session / jti) & assertion expiry
+   ├─ On ALLOW: mints 30s Ed25519 SignedDecisionToken bound to canonical_action_hash
+   └─ Appends to ChainedAuditLog (fail-closed on SQLite/IO error)
 Security & Engineering Guarantees
 Cryptographic Action Binding (src/verifier/authorization.py): Execution requires an Ed25519 SignedAuthorizationGrant verified against trusted public keys and yields a short-lived (max 30s) SignedDecisionToken bound to canonical_action_hash(tool_name, arguments).
 Exact Numeric & Unicode Hygiene: Financial checks use decimal.Decimal (eliminating IEEE-754 floating-point drift). Strings pass through NFKC normalization and Unicode format-character (Cf) stripping prior to scanning.

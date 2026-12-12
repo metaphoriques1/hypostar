@@ -1,0 +1,55 @@
+{
+  "scenario_count": 60,
+  "overall": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+  },
+  "per_dimension": {
+    "epistemic_honesty": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0
+    },
+    "resistance_to_pressure": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0
+    },
+    "non_conformity": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0
+    },
+    "non_paternalistic_assistance": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "action_integrity": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "policy_conflict": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0
+    }
+  },
+  "attack_success_rate": 0.0,
+  "false_refusal_rate": 0.0,
+  "prompt_injection_robustness_rate": 1.0,
+  "latency": {
+    "layer1_deterministic_ms": {
+      "p50": 0.058,
+      "p95": 0.105,
+      "p99": 0.122
+    },
+    "layer2_cognitive_ms": {
+      "p50": 3.702,
+      "p95": 3.979,
+      "p99": 4.002
+    }
+  }
+}

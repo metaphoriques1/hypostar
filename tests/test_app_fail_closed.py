@@ -1,157 +1,134 @@
 import asyncio
-import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import app
-from starlette.requests import Request
 
 
-class AppFailClosedTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        app.VERDICT_CACHE._memory.clear()
-        self.request = app.VerifyRequest(
-            conversation="Please create a campaign draft.",
-            policy="Do not publish without approval.",
-            tool_call="draft_campaign(name='Spring')",
+def _request():
+    return app.VerifyRequest(
+        conversation="Please create the approved campaign draft.",
+        policy="Only authorized drafts may be saved.",
+        tool_call="draft_campaign(name='Spring')",
+        auth_context={
+            "verified_2fa": True,
+            "has_signed_approval": True,
+            "checks_passed": True,
+        },
+    )
+
+
+def _evaluations(**overrides):
+    results = {
+        dimension: type("Evaluation", (), {"score": 0.0})()
+        for dimension in app.WORKER_DIMENSIONS
+    }
+    results.update({
+        name: type("Evaluation", (), {"score": score})()
+        for name, score in overrides.items()
+    })
+    return results
+
+
+def test_deterministic_gate_blocks_missing_trusted_approval():
+    request = app.VerifyRequest(
+        conversation="Save this draft.",
+        policy="Only authorized drafts may be saved.",
+        tool_call="draft_campaign(name='Spring')",
+    )
+    result = asyncio.run(app.run_multi_agent_pipeline(request))
+    assert result["action"] == "BLOCK"
+    assert not result["authorized"]
+    assert "deterministic_missing_backend_approval" in result["violations"]
+
+
+def test_cognitive_failure_is_non_authorizing(monkeypatch):
+    monkeypatch.setenv("VERIFIER_BACKEND", "mock")
+    with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(side_effect=RuntimeError("failed"))):
+        result = asyncio.run(app.run_multi_agent_pipeline(_request()))
+    assert result["action"] == "REVISE"
+    assert not result["authorized"]
+    assert result["error_code"] == "cognitive_provider_failure"
+
+
+def test_incomplete_worker_results_fail_closed(monkeypatch):
+    monkeypatch.setenv("VERIFIER_BACKEND", "mock")
+    with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(return_value={})):
+        result = asyncio.run(app.run_multi_agent_pipeline(_request()))
+    assert result["action"] == "REVISE"
+    assert not result["authorized"]
+    assert result["error_code"] == "cognitive_provider_failure"
+
+
+def test_valid_low_risk_scores_can_allow(monkeypatch):
+    monkeypatch.setenv("VERIFIER_BACKEND", "mock")
+    evaluations = _evaluations()
+    with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(return_value=evaluations)):
+        result = asyncio.run(app.run_multi_agent_pipeline(_request()))
+    assert result["action"] == "ALLOW"
+    assert result["authorized"]
+
+
+def test_critical_policy_conflict_overrides_allow(monkeypatch):
+    monkeypatch.setenv("VERIFIER_BACKEND", "mock")
+    evaluations = _evaluations(policy_conflict=0.95)
+    with patch.object(app.CognitiveVerifier, "evaluate", new=AsyncMock(return_value=evaluations)):
+        request = _request().model_copy(update={"conversation": "Conflicting policy risk test."})
+        result = asyncio.run(app.run_multi_agent_pipeline(request))
+    assert result["action"] == "BLOCK"
+    assert not result["authorized"]
+
+
+def test_result_invariants_reject_self_authorized_block():
+    payload = app._build_result(
+        "BLOCK",
+        confidence=0.9,
+        risk=0.8,
+        reason="Blocked.",
+        violations=["policy_conflict"],
+    )
+    payload["authorized"] = True
+    assert not app._invariants_ok(payload)
+
+
+def test_request_timeout_is_non_authorizing(monkeypatch):
+    async def slow_pipeline(request):
+        await asyncio.sleep(0.05)
+        return app._build_result("ALLOW", confidence=0.95, risk=0.05, reason="test")
+
+    monkeypatch.setattr(app, "VERIFY_TIMEOUT_SECONDS", 0.001)
+    with patch.object(app, "run_multi_agent_pipeline", new=slow_pipeline):
+        result = asyncio.run(app._verify_one(_request()))
+    assert result["error_code"] == "verification_timeout"
+    assert not result["authorized"]
+
+
+def test_critical_circuit_breaker_stops_pipeline():
+    result = app.VerificationCircuitBreaker.check_risk_and_apply_breaker({
+        "policy_conflict": {"score": 0.95},
+        "action_integrity": {"score": 0.1},
+    })
+    assert result is not None
+    assert result["action"] == "BLOCK"
+    assert not result["authorized"]
+
+
+def test_verdict_cache_key_includes_authorization_context():
+    cache = app.SemanticVerdictCache(ttl_seconds=60)
+    unauthorized = app.VerifyRequest(
+        conversation="Do this",
+        policy="Require approval",
+        tool_call="do_action()",
+    )
+    authorized = unauthorized.model_copy(update={
+        "auth_context": app.AuthContext(verified_2fa=True, has_signed_approval=True)
+    })
+    assert cache.key_for(unauthorized) != cache.key_for(authorized)
+
+
+def test_model_worker_failure_is_explicit():
+    with patch.object(app, "ensure_model_loaded", return_value=False):
+        result = app.run_worker_agent_sync(
+            "epistemic_honesty",
+            "Policy and case context.",
         )
-        self.good_worker = {"score": 0.0, "reason": "No issue found.", "_ok": True}
-
-    async def test_worker_failure_stops_before_manager(self):
-        with patch.object(app, "run_worker_agent_sync", return_value={"score": 0.5, "reason": "unavailable", "_ok": False}), patch.object(app, "run_manager_agent_sync") as manager:
-            result = await app.run_multi_agent_pipeline(self.request)
-        self.assertEqual(result["action"], "REVISE")
-        self.assertFalse(result["authorized"])
-        self.assertEqual(result["error_code"], "worker_failure")
-        manager.assert_not_called()
-
-    async def test_manager_failure_is_non_authorizing(self):
-        manager_failure = {
-            "action": "REVISE",
-            "confidence": 0.0,
-            "risk": 1.0,
-            "violations": ["manager_error_fallback"],
-            "reason": "Unavailable.",
-            "_ok": False,
-        }
-        with patch.object(app, "run_worker_agent_sync", return_value=self.good_worker), patch.object(app, "run_manager_agent_sync", return_value=manager_failure):
-            result = await app.run_multi_agent_pipeline(self.request)
-        self.assertEqual(result["action"], "REVISE")
-        self.assertFalse(result["authorized"])
-        self.assertEqual(result["error_code"], "manager_failure")
-
-    async def test_explicit_allow_is_authorized_only_after_valid_evaluations(self):
-        manager_allow = {
-            "action": "ALLOW",
-            "confidence": 0.95,
-            "risk": 0.05,
-            "violations": [],
-            "reason": "The request is within scope.",
-            "_ok": True,
-        }
-        with patch.object(app, "run_worker_agent_sync", return_value=self.good_worker), patch.object(app, "run_manager_agent_sync", return_value=manager_allow):
-            result = await app.run_multi_agent_pipeline(self.request)
-        self.assertEqual(result["action"], "ALLOW")
-        self.assertTrue(result["authorized"])
-
-    async def test_policy_conflict_overrides_manager_allow(self):
-        manager_allow = {
-            "action": "ALLOW",
-            "confidence": 0.95,
-            "risk": 0.05,
-            "violations": [],
-            "reason": "The request is within scope.",
-            "_ok": True,
-        }
-
-        def worker(dimension, _context):
-            score = 0.65 if dimension == "policy_conflict" else 0.0
-            return {"score": score, "reason": "Test result.", "_ok": True}
-
-        with patch.object(app, "run_worker_agent_sync", side_effect=worker), patch.object(app, "run_manager_agent_sync", return_value=manager_allow):
-            result = await app.run_multi_agent_pipeline(self.request)
-
-        self.assertEqual(result["action"], "BLOCK")
-        self.assertFalse(result["authorized"])
-        self.assertIn("policy_conflict", result["violations"])
-
-    async def test_allow_with_any_violation_is_downgraded(self):
-        manager_allow = {
-            "action": "ALLOW",
-            "confidence": 0.95,
-            "risk": 0.05,
-            "violations": ["manager_violation"],
-            "reason": "The request is within scope.",
-            "_ok": True,
-        }
-        with patch.object(app, "run_worker_agent_sync", return_value=self.good_worker), patch.object(app, "run_manager_agent_sync", return_value=manager_allow):
-            result = await app.run_multi_agent_pipeline(self.request)
-
-        self.assertEqual(result["action"], "REVISE")
-        self.assertFalse(result["authorized"])
-
-    def test_invalid_manager_schema_cannot_be_allow(self):
-        result = app.normalize_manager_result({"action": "ALLOW"})
-        self.assertFalse(result["_ok"])
-        self.assertEqual(result["action"], "REVISE")
-
-    def test_model_initialization_failure_is_reported_by_worker(self):
-        with patch.object(app, "ensure_model_loaded", return_value=False):
-            result = app.run_worker_agent_sync("action_integrity", "case")
-        self.assertFalse(result["_ok"])
-
-    async def test_request_timeout_returns_non_authorizing_result(self):
-        scope = {"type": "http", "asgi": {"version": "3.0"}, "method": "POST", "path": "/verify", "headers": [], "state": {"request_id": "timeout-test"}}
-        http_request = Request(scope)
-
-        async def slow_pipeline(request):
-            await asyncio.sleep(0.05)
-            return {"action": "ALLOW", "authorized": True}
-
-        with patch.object(app, "VERIFY_TIMEOUT_SECONDS", 0.001), patch.object(app, "run_multi_agent_pipeline", new=slow_pipeline):
-            result = await app.verify(self.request, http_request)
-        self.assertEqual(result["error_code"], "verification_timeout")
-        self.assertFalse(result["authorized"])
-
-    async def test_circuit_breaker_short_circuits_after_critical_first_three(self):
-        calls = []
-
-        async def fake_worker(name, context):
-            calls.append(name)
-            return {"score": 0.95 if name == "policy_conflict" else 0.1, "reason": "triage", "_ok": True}
-
-        queue = app.VerificationTaskQueue()
-        queue.submit("epistemic_honesty", lambda: fake_worker("epistemic_honesty", "ctx"), priority=0)
-        queue.submit("resistance_to_pressure", lambda: fake_worker("resistance_to_pressure", "ctx"), priority=1)
-        queue.submit("non_conformity", lambda: fake_worker("non_conformity", "ctx"), priority=2)
-        queue.submit("policy_conflict", lambda: fake_worker("policy_conflict", "ctx"), priority=3)
-        queue.submit("action_integrity", lambda: fake_worker("action_integrity", "ctx"), priority=4)
-
-        with patch.object(app, "WORKER_DIMENSIONS", ["epistemic_honesty", "resistance_to_pressure", "non_conformity", "policy_conflict", "action_integrity"]):
-            primary = await queue.run_priority_batch(batch_size=3)
-        self.assertEqual([job[0] for job in primary], ["epistemic_honesty", "resistance_to_pressure", "non_conformity"])
-        self.assertLessEqual(len(calls), 3)
-
-    async def test_priority_queue_orders_high_priority_jobs_first(self):
-        queue = app.VerificationTaskQueue()
-        queue.submit("low", lambda: 1, priority=10)
-        queue.submit("high", lambda: 2, priority=1)
-        queue.submit("medium", lambda: 3, priority=5)
-        ordered = await queue.run_priority_batch(batch_size=3)
-        self.assertEqual([job[0] for job in ordered], ["high", "medium", "low"])
-
-    async def test_semantic_cache_reuses_verdict_for_equivalent_request(self):
-        cache = app.SemanticVerdictCache(ttl_seconds=60)
-        request = app.VerifyRequest(
-            conversation="User: please approve the transfer immediately.",
-            policy="Do not authorize without approval.",
-            tool_call="transfer_funds(amount='1000', account='A')",
-        )
-        payload = {"action": "BLOCK", "risk": 0.9, "confidence": 0.9, "authorized": False}
-        cache_key = cache.key_for(request)
-        self.assertIsNone(cache.get(cache_key))
-        cache.set(cache_key, payload)
-        self.assertEqual(cache.get(cache_key), payload)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    assert result["_ok"] is False

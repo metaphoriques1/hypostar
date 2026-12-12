@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -16,16 +17,23 @@ def test_root_page_contains_form():
     response = client.get("/")
     assert response.status_code == 200
     content = response.text.lower()
-    assert "behavioral verifier" in content
+    assert "hypostar" in content
+    assert '<html lang="en">' in content
+    assert re.search(r"[\u0400-\u04ff]", response.text) is None
+    assert "dimension" not in content
+    assert 'id="score-list"' not in content
     assert 'id="verify-form"' in content
     assert 'id="request"' in content
-    assert content.count("<textarea") == 1
+    assert 'id="policy"' in content
+    assert 'id="tool-arguments"' in content
+    assert 'id="auth-context"' in content
+    assert content.count("<textarea") == 4
     assert 'id="api-key"' not in content
-    assert "conversation: requesttext" in content
-    assert "policy:" in content
-    assert "tool_call: requesttext" in content
     assert 'id="verdict"' in content
     assert "data.action === 'allow' && data.authorized === true" in content
+    assert "fetch('/v1/verify'" in content
+    assert "arguments: parseobjectfield('tool-arguments'" in content
+    assert "label.textcontent =" in content
     assert "json.stringify(data" not in content
 
 
@@ -52,6 +60,14 @@ def test_verify_endpoint_accepts_valid_payload(monkeypatch):
     assert "action" in body
     assert "confidence" in body
     assert "risk" in body
+
+
+def test_versioned_endpoint_uses_authentication_middleware(monkeypatch):
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_ENV", "development")
+    monkeypatch.setenv("BEHAVIORAL_VERIFIER_API_KEY", "ui-test-secret")
+    response = client.post("/v1/verify", json={})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
 
 
 if __name__ == "__main__":

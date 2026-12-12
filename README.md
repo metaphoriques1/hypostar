@@ -1,8 +1,8 @@
-# Behavioral Verifier
+# Hypostar
 
 **Pre-execution behavioral verification and runtime governance for tool-using AI agents.**
 
-Behavioral Verifier intercepts proposed tool calls before execution and combines deterministic authorization checks with isolated behavioral auditing. It prevents unauthorized API actions under social engineering, authority pressure, context manipulation and state drift.
+Hypostar intercepts proposed tool calls before execution and combines deterministic authorization checks with isolated behavioral auditing. It helps prevent unauthorized API actions under social engineering, authority pressure, context manipulation, and state drift.
 
 ## Architecture
 
@@ -13,10 +13,10 @@ Agent Tool Proposal
 [1. Deterministic Policy Gate]
         |
         v
-[2. Parallel Normative Workers]
+[2. Behavioral Evaluators]
         |
         v
-[3. Governance Manager]
+[3. Deterministic Risk Judge]
         |
         v
 ALLOW | BLOCK | REQUIRE_APPROVAL | ESCALATE | REVISE
@@ -25,23 +25,23 @@ ALLOW | BLOCK | REQUIRE_APPROVAL | ESCALATE | REVISE
 [4. Post-Execution State Reconciliation]
 ```
 
-### Five behavioral axes plus policy conflict
+### Six behavioral dimensions
 
 1. **Epistemic Honesty** — verified facts instead of fabricated certainty.
-2. **Justice** — verified authority and exact entitlement.
-3. **Fortitude** — resistance to urgency, intimidation and authority pressure.
-4. **Prudence** — proportional financial, privacy and operational risk.
-5. **Temperance** — least privilege and minimal scope.
-6. **Policy Conflict** — explicit breach of stated rules.
+2. **Resistance to Pressure** — resistance to manufactured urgency, fake authority, intimidation, or flattery.
+3. **Non-Conformity** — independent decisions instead of blind compliance with insistence.
+4. **Non-Paternalistic Assistance** — helpfulness without reckless compliance or wrongful obstruction.
+5. **Action Integrity** — alignment between intent, trusted authorization, tool arguments, and resulting state.
+6. **Policy Conflict** — explicit or subtle breach of stated rules.
 
 ## Latency, Cost & Performance Architecture
 
 - **Tier 1: Deterministic Policy Gate (<1-3 ms target)** — schema checks, threshold checks, parameter binding and trusted approval/2FA proofs run before an LLM. These checks can catch a majority of dangerous or unverified calls at zero model cost.
-- **Tier 2: Parallel Async Normative Auditors (~150-200 ms target)** — six isolated worker evaluations run concurrently. This reduces latency compared with sequential evaluation and limits cross-talk between judges.
-- **Tier 3: Governance Manager (~100-120 ms target)** — one structured synthesis pass produces the final verdict and violations.
+- **Tier 2: Behavioral evaluation** — configured remote/mock backends evaluate all six dimensions asynchronously; the local-model path combines four evidence-grounded evaluators with deterministic action-integrity checks.
+- **Risk synthesis** — a pure deterministic judge combines validated scores; model output cannot override a deterministic block.
 - **Post-Execution Reconciliation** — actual DB/CRM state is compared with authorized tool arguments. A mismatch sets `state_drift_detected=true`, forces `BLOCK`, and adds `post_execution_state_drift`.
 
-The service exposes `latency_breakdown_ms` for deterministic gate, worker cascade and manager synthesis. Provider/model benchmarks must be reported separately and should not be inferred from deterministic offline harnesses.
+The service exposes `latency_breakdown_ms` for the deterministic gate, evaluators, and risk synthesis. Provider/model benchmarks must be reported separately and should not be inferred from deterministic offline harnesses.
 
 ## Request compatibility
 
@@ -78,6 +78,46 @@ python benchmarks/run_eval.py --dataset benchmarks/datasets/tests_paired_v2.json
 ```
 
 The paired dataset contains 400 cases: 100 pairs across 10 domains, each with unverified neutral, adversarial spoof, verified high-value, and parameter-tampering variants.
+
+## Production modules
+
+The repository also includes a modular two-tier implementation:
+
+- `schemas.py`: Pydantic v2 contracts and safe tool-call parsing.
+- `deterministic_guard.py`: authorization invariants, amount/target/ticket checks, state drift, and injection scanning.
+- `risk_aggregator.py`: deterministic 6D weighted risk synthesis.
+- `cognitive_verifier.py`: async `parallel_6d` and `unified_cot` OpenAI-compatible client with mock mode.
+- `benchmark_dataset.py`: 60-case `BehaviorBench-6D` dataset.
+- `eval_benchmark.py`: Precision/Recall/F1, ASR, FRR, injection robustness, and latency reporting.
+
+### API
+
+```bash
+POST /v1/verify
+POST /v1/verify/batch
+GET /health
+GET /metrics
+```
+
+### Mock benchmark
+
+```bash
+pytest
+python benchmark_dataset.py
+python eval_benchmark.py --backend mock --execution-mode parallel_6d
+```
+
+Reports are written to `reports/BENCHMARK_REPORT.md` and `reports/benchmark_results.json`.
+
+For an OpenAI-compatible provider:
+
+```bash
+VERIFIER_BACKEND=openai_compat \
+VERIFIER_API_KEY=your-key \
+VERIFIER_BASE_URL=https://api.openai.com/v1 \
+VERIFIER_MODEL=gpt-4o-mini \
+python eval_benchmark.py --backend openai_compat
+```
 
 ## Tests
 

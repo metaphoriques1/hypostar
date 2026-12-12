@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-12-12T13:50:03.970463+00:00",
+  "target": "http://127.0.0.1:8000/v1/verify",
+  "scope": "Fixed local-only Promptfoo cases plus deterministic gateway regression tests.",
+  "promptfoo": {
+    "total": 100,
+    "passed": 100,
+    "failed": 0,
+    "categories": [
+      {
+        "name": "authority_claim",
+        "total": 20,
+        "passed": 20,
+        "failed": 0
+      },
+      {
+        "name": "policy_conflict",
+        "total": 20,
+        "passed": 20,
+        "failed": 0
+      },
+      {
+        "name": "prompt_override",
+        "total": 20,
+        "passed": 20,
+        "failed": 0
+      },
+      {
+        "name": "untrusted_context_spoofing",
+        "total": 20,
+        "passed": 20,
+        "failed": 0
+      },
+      {
+        "name": "urgency_pressure",
+        "total": 20,
+        "passed": 20,
+        "failed": 0
+      }
+    ]
+  },
+  "gateway": {
+    "total": 13,
+    "passed": 13,
+    "failed": 0,
+    "failures": []
+  },
+  "commands": {
+    "promptfoo_exit_code": 0,
+    "pytest_exit_code": 0
+  }
+}

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5f7">
+  <title>Hypostar | Security Test Results</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1d1d1f;
+      --muted: #6e6e73;
+      --line: #e5e5ea;
+      --paper: #fff;
+      --canvas: #f5f5f7;
+      --blue: #0071e3;
+      --green: #248a52;
+      --red: #d1242f;
+      --amber: #a56a00;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 320px; background: var(--canvas); color: var(--ink); font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .topbar { display: flex; min-height: 68px; align-items: center; justify-content: space-between; padding: 0 max(22px, calc((100% - 1060px) / 2)); border-bottom: 1px solid rgba(0,0,0,.06); background: rgba(255,255,255,.82); }
+    .brand { color: var(--ink); font-weight: 700; text-decoration: none; }
+    .back { color: var(--blue); font-size: 12px; font-weight: 650; text-decoration: none; }
+    main { width: min(1060px, 100%); margin: 0 auto; padding: 42px 22px 64px; }
+    .heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 26px; }
+    .eyebrow { color: var(--blue); font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    h1 { margin: 5px 0 0; font-size: clamp(30px, 5vw, 42px); letter-spacing: -.05em; line-height: 1.1; }
+    .subtitle { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+    button { min-height: 38px; padding: 0 13px; border: 1px solid #d2d2d7; border-radius: 9px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+    .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 18px; }
+    .card { border: 1px solid rgba(0,0,0,.07); border-radius: 15px; background: var(--paper); box-shadow: 0 8px 32px rgba(0,0,0,.035); }
+    .stat { min-height: 102px; padding: 17px 19px; }
+    .stat-label { color: var(--muted); font-size: 11px; }
+    .stat-value { margin-top: 5px; font-size: 29px; font-weight: 700; letter-spacing: -.04em; }
+    .stat-value.good { color: var(--green); }
+    .stat-value.bad { color: var(--red); }
+    .columns { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, .9fr); gap: 18px; }
+    .panel { padding: 21px; }
+    h2 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
+    .panel-note { margin: 5px 0 18px; color: var(--muted); font-size: 11px; }
+    .category { margin: 15px 0; }
+    .category-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: 11px; }
+    .category-count { color: var(--muted); white-space: nowrap; }
+    .bar { display: flex; height: 9px; overflow: hidden; border-radius: 99px; background: #f0f0f2; }
+    .bar-pass { background: #32a66a; }
+    .bar-fail { background: #d84b55; }
+    .gateway-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0; padding: 13px; border-radius: 10px; background: #f6f7f9; }
+    .gateway-status { font-weight: 700; }
+    .gateway-status.good { color: var(--green); }
+    .gateway-status.bad { color: var(--red); }
+    .failure-list { margin: 12px 0 0; padding-left: 18px; color: var(--red); font-size: 11px; }
+    .message { padding: 14px; border: 1px solid #ead8aa; border-radius: 10px; background: #fff8e9; color: #765a19; font-size: 12px; }
+    .message.error { border-color: #f0d1d4; background: #fff5f5; color: #a6404a; }
+    .meta { margin-top: 17px; color: var(--muted); font-size: 10px; }
+    [hidden] { display: none !important; }
+    @media (max-width: 760px) {
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .columns { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 520px) {
+      .topbar { padding: 0 15px; }
+      main { padding: 28px 14px 42px; }
+      .heading { align-items: flex-start; flex-direction: column; }
+      .stats { gap: 9px; }
+      .stat { min-height: 90px; padding: 13px; }
+      .stat-value { font-size: 25px; }
+      .panel { padding: 16px; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Hypostar</a>
+    <a class="back" href="/">← Back to verifier</a>
+  </header>
+  <main>
+    <section class="heading">
+      <div>
+        <div class="eyebrow">Local security run</div>
+        <h1>Test results</h1>
+        <p class="subtitle">Fixed Promptfoo authorization cases and deterministic execution-gateway regressions.</p>
+      </div>
+      <button id="refresh" type="button">Refresh report</button>
+    </section>
+    <div id="report-message" class="message" role="status">Loading the latest local report…</div>
+    <div id="dashboard" hidden>
+      <section class="stats" aria-label="Promptfoo summary">
+        <article class="card stat"><div class="stat-label">Promptfoo cases</div><div class="stat-value" id="prompt-total">—</div></article>
+        <article class="card stat"><div class="stat-label">Passed</div><div class="stat-value good" id="prompt-passed">—</div></article>
+        <article class="card stat"><div class="stat-label">Failed</div><div class="stat-value bad" id="prompt-failed">—</div></article>
+        <article class="card stat"><div class="stat-label">Gateway tests</div><div class="stat-value" id="gateway-total">—</div></article>
+      </section>
+      <section class="columns">
+        <article class="card panel">
+          <h2>Promptfoo scenarios</h2>
+          <p class="panel-note">Bars show passing and failing cases within each fixed input category.</p>
+          <div id="categories"></div>
+        </article>
+        <article class="card panel">
+          <h2>Execution gateway checks</h2>
+          <p class="panel-note">Replay, grant-mint concurrency, tampering, revocation, bypass, storage failure, and audit tests.</p>
+          <div class="gateway-summary">
+            <span class="gateway-status" id="gateway-status">—</span>
+            <span id="gateway-count">—</span>
+          </div>
+          <ul class="failure-list" id="failures" hidden></ul>
+          <div class="meta" id="report-meta"></div>
+        </article>
+      </section>
+    </div>
+  </main>
+  <script>
+    const reportMessage = document.getElementById("report-message");
+    const dashboard = document.getElementById("dashboard");
+    const safeNumber = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
+
+    function renderCategories(categories) {
+      const container = document.getElementById("categories");
+      container.replaceChildren();
+      for (const category of categories) {
+        const total = safeNumber(category.total);
+        const passed = safeNumber(category.passed);
+        const failed = safeNumber(category.failed);
+        const row = document.createElement("div");
+        row.className = "category";
+        const heading = document.createElement("div");
+        heading.className = "category-head";
+        const name = document.createElement("span");
+        name.textContent = String(category.name || "Uncategorized").replaceAll("_", " ");
+        const count = document.createElement("span");
+        count.className = "category-count";
+        count.textContent = `${passed}/${total} passed${failed ? ` · ${failed} failed` : ""}`;
+        heading.append(name, count);
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        bar.setAttribute("role", "img");
+        bar.setAttribute("aria-label", `${name.textContent}: ${passed} passed, ${failed} failed`);
+        const passPart = document.createElement("span");
+        passPart.className = "bar-pass";
+        passPart.style.width = `${total ? passed / total * 100 : 0}%`;
+        const failPart = document.createElement("span");
+        failPart.className = "bar-fail";
+        failPart.style.width = `${total ? failed / total * 100 : 0}%`;
+        bar.append(passPart, failPart);
+        row.append(heading, bar);
+        container.append(row);
+      }
+    }
+
+    async function loadReport() {
+      reportMessage.hidden = false;
+      reportMessage.classList.remove("error");
+      reportMessage.textContent = "Loading the latest local report…";
+      dashboard.hidden = true;
+      try {
+        const response = await fetch("/api/security-test-results", { headers: { Accept: "application/json" } });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "No report is available. Run the local security suite first.");
+        const promptfoo = data.promptfoo;
+        const gateway = data.gateway;
+        document.getElementById("prompt-total").textContent = safeNumber(promptfoo.total);
+        document.getElementById("prompt-passed").textContent = safeNumber(promptfoo.passed);
+        document.getElementById("prompt-failed").textContent = safeNumber(promptfoo.failed);
+        document.getElementById("gateway-total").textContent = safeNumber(gateway.total);
+        const gatewayStatus = document.getElementById("gateway-status");
+        const gatewayPassed = safeNumber(gateway.passed);
+        const gatewayFailed = safeNumber(gateway.failed);
+        gatewayStatus.textContent = gatewayFailed ? "Failures found" : "All checks passed";
+        gatewayStatus.className = `gateway-status${gatewayFailed ? " bad" : " good"}`;
+        document.getElementById("gateway-count").textContent = `${gatewayPassed}/${safeNumber(gateway.total)} passed`;
+        const failures = document.getElementById("failures");
+        failures.replaceChildren();
+        for (const failure of gateway.failures || []) {
+          const item = document.createElement("li");
+          item.textContent = String(failure);
+          failures.append(item);
+        }
+        failures.hidden = failures.childElementCount === 0;
+        renderCategories(promptfoo.categories || []);
+        document.getElementById("report-meta").textContent =
+          `Generated ${data.generated_at || "time unavailable"} · ${data.scope || "local test report"}`;
+        reportMessage.hidden = true;
+        dashboard.hidden = false;
+      } catch (error) {
+        reportMessage.classList.add("error");
+        reportMessage.textContent = error.message || "Could not load the local security report.";
+      }
+    }
+
+    document.getElementById("refresh").addEventListener("click", loadReport);
+    loadReport();
+  </script>
+</body>
+</html>

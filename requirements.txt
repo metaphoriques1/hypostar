@@ -6,3 +6,4 @@ numpy
 torch
 transformers
 httpx
+cryptography>=42.0.0

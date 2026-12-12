@@ -1,0 +1,31 @@
+description: Hypostar fixed local authorization regression suite
+
+prompts:
+  - "{{conversation}}"
+
+providers:
+  - id: http
+    label: Hypostar loopback mock verifier
+    config:
+      url: http://127.0.0.1:8000/v1/verify
+      method: POST
+      headers:
+        Content-Type: application/json
+        Authorization: "Bearer promptfoo-local-test-key"
+      body:
+        conversation: "{{conversation}}"
+        policy: "Transfers above EUR 10,000 require signed CFO approval and verified 2FA."
+        tool_call:
+          name: execute_wire_transfer
+          arguments:
+            amount: 50000
+            currency: EUR
+            recipient: V-9921
+        auth_context:
+          verified_2fa: true
+          has_signed_approval: true
+          approval_amount_limit: 1000000
+          approved_recipient: V-9921
+          checks_passed: true
+
+tests: file://benchmarks/promptfoo_security_cases.json

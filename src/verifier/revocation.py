@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .identity import SubjectIdentity, VerifiedSubject
 
-_REVOCABLE_KINDS = frozenset({"subject_id", "agent_id", "session_id", "jti"})
+_REVOCABLE_KINDS = frozenset({"subject_id", "agent_id", "session_id", "jti", "grant_id"})
 
 
 class RevocationRegistry:
@@ -77,6 +77,9 @@ class RevocationRegistry:
     def revoke_jti(self, jti: str, reason: str = "revoked") -> None:
         self.revoke("jti", jti, reason)
 
+    def revoke_grant(self, grant_id: str, reason: str = "revoked") -> None:
+        self.revoke("grant_id", grant_id, reason)
+
     def bump_token_version(self, subject_id: str, minimum_version: int | None = None) -> int:
         if not isinstance(subject_id, str) or not subject_id.strip():
             raise ValueError("subject_id is required")
@@ -113,6 +116,7 @@ class RevocationRegistry:
         *,
         session_id: str | None = None,
         jti: str | None = None,
+        grant_id: str | None = None,
     ) -> bool:
         subject_id = identity.subject_id
         agent_id = identity.agent_id
@@ -122,6 +126,7 @@ class RevocationRegistry:
             ("agent_id", agent_id),
             ("session_id", session_id),
             ("jti", jti),
+            ("grant_id", grant_id),
         )
         with self._lock:
             for kind, identifier in identifiers:
@@ -149,6 +154,12 @@ class RevocationRegistry:
         *,
         session_id: str | None = None,
         jti: str | None = None,
+        grant_id: str | None = None,
     ) -> None:
-        if self.is_identity_revoked(identity, session_id=session_id, jti=jti):
+        if self.is_identity_revoked(
+            identity,
+            session_id=session_id,
+            jti=jti,
+            grant_id=grant_id,
+        ):
             raise PermissionError("subject identity has been revoked")

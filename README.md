@@ -1,8 +1,43 @@
-# Hypostar (`v0.5`)
+# Hypostar
 
-**Cryptographic, deterministic, and evidence-grounded runtime authorization for tool-using AI agents.**
+**Capability-Based Authorization Firewall for Tool-Using AI Agents**
 
-Hypostar is a fail-closed pre-execution gatekeeper that sits between autonomous AI agents and external APIs or tool servers. Rather than trusting conversational self-reports or unconstrained LLM judges, Hypostar separates **cryptographic entitlement** (Ed25519 action-bound grants, RBAC, versioned policies) from **isolated, offset-grounded behavioral auditing**—ensuring that LLM components can only *tighten* restrictions and can never override a deterministic block.
+Hypostar provides pre-execution authorization and cryptographic enforcement at the downstream tool boundary. It is built for engineering and security teams protecting financial, HR, and production tools from unauthorized agent actions. A short-lived Ed25519 decision token binds the verifier's decision to the exact tool name and arguments; the tool server checks that token and consumes it once before running the handler.
+
+Hypostar is an authorization firewall, not a general-purpose AI governance platform. Behavioral evaluation can tighten a decision, but the enforcement boundary is the downstream tool itself.
+
+## 5-Minute SDK Integration
+
+Prepare `verify_request` from your trusted approval workflow; it must include the signed grant, trusted policy ID/version, and exact tool arguments.
+
+```python
+from hypostar_sdk import HypostarClient, SQLiteOneUseStore, protected_tool
+public_keys = {"decision-kid": open("/run/secrets/decision-public.pem").read()}
+replay = SQLiteOneUseStore("/data/replay.sqlite3")
+@protected_tool(public_keys=public_keys, replay_store=replay, tool_name="refund")
+async def refund(**arguments): return {"accepted": True, **arguments}
+async def authorize_and_call(verify_request, subject_assertion, api_key):
+    async with HypostarClient("http://verifier:8000", subject_assertion=subject_assertion, api_key=api_key) as client:
+        token = await client.verify(verify_request)
+        return await refund(**verify_request["tool_call"]["arguments"], _meta={"hypostar_token": token.model_dump(mode="json")})
+# Start the isolated verifier and tool network with `docker compose up --build`.
+```
+
+For production, load public keys from mounted secrets, use a durable replay database, and pass a fresh signed subject assertion for each caller.
+
+## Enforcement Topology
+
+```text
+Agent --MCP tools/call--> Hypostar Proxy --/verify--> Verifier
+  |                                                  |
+  |                                                  | signed decision token
+  +-------------------------- /v1/execute -----------+
+                                                     v
+                                            ExecutionGateway
+                                                     |
+                                                     v
+                                     isolated tool server + ToolEnforcer
+```
 
 ---
 
@@ -76,18 +111,26 @@ Incoming Request (VerifyRequestPayload)
 ├── cognitive_verifier.py       # Async 6D / unified OpenAI-compatible & mock evaluators
 ├── risk_aggregator.py          # Pure-function 6D risk synthesis
 ├── security_controls.py        # Middleware, env bounds, auth & rate/revocation controls
+├── src/hypostar_sdk/
+│   ├── client.py               # Authenticated async client for signed decisions
+│   └── enforcement.py          # Public-key-only downstream ToolEnforcer / decorator
 ├── src/verifier/
 │   ├── audit_log.py            # Tamper-evident ChainedAuditLog
 │   ├── authorization.py        # Ed25519 grants, decision tokens & canonical action hashing
+│   ├── consumption_store.py    # Atomic, durable single-use grant/token reservations
+│   ├── execution_gateway.py    # Mandatory /v1/execute boundary and fail-closed reconciliation
+│   ├── mcp_proxy.py            # MCP JSON-RPC pre-execution authorization proxy
 │   ├── identity.py             # SubjectIdentity & scope/role enforcement
 │   ├── policy_models.py        # PolicyDocument & Decimal currency validation
 │   ├── policy_store.py         # SQLitePolicyRegistry
-│   ├── revocation.py           # RevocationRegistry (subject / session / jti)
+│   ├── revocation.py           # RevocationRegistry (subject / session / grant / jti)
 │   └── tool_registry.py        # Versioned ToolRegistry schemas
 ├── benchmark_dataset.py        # BehaviorBench-6D dataset generator
 ├── eval_benchmark.py           # Precision / Recall / F1 / ASR / FRR & latency harness
 ├── benchmarks/                 # Reproducible evaluation suites & paired tests
 ├── frontend/                   # Demo UI (falls back to built-in INDEX_HTML if absent)
+├── examples/                   # Isolated protected tool server and policy provisioning example
+├── docs/OPERATIONS.md          # Key rotation, SQLite, SLO, revocation, and failure operations
 ├── reports/                    # Generated evaluation artifacts
 └── tests/                      # Pytest & unittest suites
 ```
@@ -101,6 +144,7 @@ Incoming Request (VerifyRequestPayload)
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+pip install -e .
 ```
 
 Run in offline `mock` mode (development only):
@@ -128,9 +172,11 @@ Production startup enforces fail-closed invariants and will refuse to boot unles
 - `VERIFIER_BACKEND` is **not** `mock`
 - `BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY` (>= 32 bytes)
 - `BEHAVIORAL_VERIFIER_STATE_DB` and `BEHAVIORAL_VERIFIER_AUDIT_DB` point to persistent files (not `:memory:`)
+- `BEHAVIORAL_VERIFIER_EXECUTOR_FACTORY=module:factory` returns the isolated executor adapter and optional state-reader, incident-sink, and compensation hooks
 - `BEHAVIORAL_VERIFIER_AUTHORIZATION_PUBLIC_KEYS` (JSON `{kid: pem_or_path}`)
 - `BEHAVIORAL_VERIFIER_DECISION_SIGNING_KEY` and `BEHAVIORAL_VERIFIER_DECISION_SIGNING_KID`
 - `BEHAVIORAL_VERIFIER_API_KEY` (required for `/metrics` Bearer auth)
+- A configured `ExecutionGateway` using the persistent consumption, revocation, policy, and audit stores. Startup fails if the executor factory or gateway is missing.
 
 ---
 
@@ -140,6 +186,8 @@ Production startup enforces fail-closed invariants and will refuse to boot unles
 | :--- | :--- | :--- |
 | `/verify`, `/v1/verify` | `POST` | Verify a single proposed tool call; returns `action`, `authorized`, `risk`, `scores`, `violations`, `signed_decision_token`, and `latency_breakdown_ms`. |
 | `/v1/verify/batch` | `POST` | Batch verification (`requests` list, max `20` items; rejects reused `jti` grants within a batch). |
+| `/v1/execute` | `POST` | Authenticated mandatory execution boundary; verifies token, revocation, single-use grant/token, and audit state before calling the configured executor. |
+| `/mcp` on `mcp-proxy` | `POST` | JSON-RPC bridge; verifies each `tools/call` and submits it to `/v1/execute`. |
 | `/health` | `GET` | Liveness, backend readiness, and model load status. |
 | `/health/live`, `/health/ready` | `GET` | Kubernetes-style liveness (`200`) and readiness (`200` / `503`) probes. |
 | `/metrics` | `GET` | Cache hit/corruption counters, in-flight requests, and evaluator stats (Bearer-protected in production). |
@@ -153,6 +201,7 @@ Production startup enforces fail-closed invariants and will refuse to boot unles
 python -m pytest -v
 ```
 Covers tool-call parsing (`ast.parse`), deterministic gate invariants, fail-closed error/timeout handling, post-execution state drift, revocation, and UI endpoints.
+The enforcement-boundary suite also covers direct-call denial, token expiry, exact-argument binding, grant/JTI replay rejection, and the verifier-to-tool audit flow.
 
 ### BehaviorBench Harness
 ```bash
@@ -165,17 +214,21 @@ Outputs Precision, Recall, F1, Attack Success Rate (ASR), False Refusal Rate (FR
 
 ### Promptfoo Red-Teaming
 ```bash
-promptfoo eval
-promptfoo view
+python -m benchmarks.run_promptfoo_security
 ```
+
+This runs 100 fixed, reproducible authorization-input cases against a loopback-only verifier in mock development mode, then runs the stateful replay, tampering, bypass, revocation, storage-failure, and audit checks against the gateway. It writes the normalized results to `reports/security_test_summary.json`; open `/security-report` in the UI for the charts. The suite does not generate payloads or accept a remote target URL.
 
 ---
 
-## Known Limitations & Roadmap (`v0.6 → v1.0`)
+## Deployment Scope
 
-- **MCP Protocol Proxy Enforcement:** Native Model Context Protocol (`stdio` / Streamable HTTP) proxy binding downstream tool execution strictly to Hypostar `SignedDecisionToken` verification.
+- The proxy supports newline-delimited MCP JSON-RPC over stdio and a minimal JSON-RPC HTTP bridge; it does not implement full MCP Streamable HTTP session negotiation.
+- Production tool adapters must pass MCP `_meta.hypostar_token` into the `@protected_tool` wrapper and use a shared durable replay store across all server workers.
 - **Automated Compensating Rollbacks:** Automatic invocation of pre-registered rollback handlers when `post_execution_state_drift` is detected.
 - **External Multi-Model Evaluation & Oracle Auditing:** Standardized **AgentDojo** integration across >= 3 heterogeneous model families with ablation matrices, repeated-run variance, and strict episode-isolated oracle-integrity audits.
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for deployment, key rotation, backup, SLO, and incident-response procedures.
 
 ---
 

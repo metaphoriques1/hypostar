@@ -20,3 +20,5 @@ outputs/
 .hypostar/
 *.sqlite3
 tests/test-report.xml
+reports/gateway_security_tests.xml
+reports/promptfoo_security_raw.json

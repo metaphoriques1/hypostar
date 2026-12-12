@@ -12,6 +12,8 @@ import ast
 import asyncio
 import hashlib
 import hmac
+import importlib
+import inspect
 import json
 import logging
 import math
@@ -22,14 +24,17 @@ import threading
 import time
 import uuid
 import unicodedata
+from collections.abc import Mapping
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request as HTTPRequest
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -90,6 +95,8 @@ from src.verifier.authorization import (
     SignedDecisionToken,
     canonical_action_hash,
 )
+from src.verifier.consumption_store import AtomicConsumptionStore, PermissionAlreadyConsumedError
+from src.verifier.execution_gateway import ExecutionGateway, ExecutionOutcome, ExecutionRequest
 from src.verifier.identity import SubjectIdentity
 from src.verifier.policy_models import PolicyDocument, parse_money
 from src.verifier.policy_store import PolicyUnavailable, SQLitePolicyRegistry
@@ -109,8 +116,10 @@ SECURITY_SETTINGS = SecuritySettings.from_environment()
 IS_PRODUCTION = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}
 AUDIT_LOG = ChainedAuditLog(os.getenv("BEHAVIORAL_VERIFIER_AUDIT_DB", ":memory:"))
 REVOCATIONS = RevocationRegistry(os.getenv("BEHAVIORAL_VERIFIER_STATE_DB", ":memory:"))
+CONSUMPTION_STORE = AtomicConsumptionStore(os.getenv("BEHAVIORAL_VERIFIER_STATE_DB", ":memory:"))
 POLICY_REGISTRY = SQLitePolicyRegistry(os.getenv("BEHAVIORAL_VERIFIER_POLICY_DB", ".hypostar/policies.sqlite3"))
 AUTHORIZATION_KEYRING: Optional[Ed25519Keyring] = None
+EXECUTION_GATEWAY: Optional[ExecutionGateway] = None
 
 
 @asynccontextmanager
@@ -128,13 +137,73 @@ async def _lifespan(_: FastAPI):
             database_path = os.getenv(variable, "")
             if not database_path or database_path == ":memory:":
                 raise RuntimeError(f"{variable} must point to persistent storage in production.")
+        if CONSUMPTION_STORE.database_path != os.getenv("BEHAVIORAL_VERIFIER_STATE_DB"):
+            raise RuntimeError("AtomicConsumptionStore must use BEHAVIORAL_VERIFIER_STATE_DB in production.")
         if not os.getenv("BEHAVIORAL_VERIFIER_AUTHORIZATION_PUBLIC_KEYS"):
             raise RuntimeError("Production requires trusted authorization grant public keys.")
         if not os.getenv("BEHAVIORAL_VERIFIER_DECISION_SIGNING_KEY"):
             raise RuntimeError("Production requires a decision token signing key.")
         if _configured_keyring() is None:
             raise RuntimeError("Authorization key configuration is invalid.")
+    await _configure_execution_gateway()
     yield
+
+
+async def _configure_execution_gateway() -> None:
+    global EXECUTION_GATEWAY
+    factory_path = os.getenv("BEHAVIORAL_VERIFIER_EXECUTOR_FACTORY", "").strip()
+    production = os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}
+    if EXECUTION_GATEWAY is None:
+        if not factory_path:
+            if production:
+                raise RuntimeError("Production requires BEHAVIORAL_VERIFIER_EXECUTOR_FACTORY.")
+            return
+        module_name, separator, factory_name = factory_path.partition(":")
+        if not separator or not module_name or not factory_name:
+            raise RuntimeError("BEHAVIORAL_VERIFIER_EXECUTOR_FACTORY must use module:factory syntax.")
+        try:
+            factory = getattr(importlib.import_module(module_name), factory_name)
+        except (ImportError, AttributeError) as exc:
+            raise RuntimeError("Configured execution gateway factory could not be loaded.") from exc
+        if not callable(factory):
+            raise RuntimeError("Configured execution gateway factory is not callable.")
+        components = factory()
+        if inspect.isawaitable(components):
+            components = await components
+        if not isinstance(components, Mapping) or not callable(
+            getattr(components.get("executor"), "execute", None)
+        ):
+            raise RuntimeError("Execution gateway factory must return an executor mapping.")
+        allowed_components = {"executor", "state_reader", "incident_sink", "compensation"}
+        if set(components) - allowed_components:
+            raise RuntimeError("Execution gateway factory returned unsupported components.")
+        keyring = _configured_keyring()
+        subject_signing_key = os.getenv("BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY", "")
+        if keyring is None or not subject_signing_key:
+            raise RuntimeError("Execution gateway signing configuration is unavailable.")
+        EXECUTION_GATEWAY = ExecutionGateway(
+            keyring=keyring,
+            policies=POLICY_REGISTRY,
+            tools=DEFAULT_TOOL_REGISTRY,
+            executor=components["executor"],
+            subject_signing_key=subject_signing_key,
+            state_reader=components.get("state_reader"),
+            incident_sink=components.get("incident_sink"),
+            compensation=components.get("compensation"),
+            revocations=REVOCATIONS,
+            audit=AUDIT_LOG,
+            consumption_store=CONSUMPTION_STORE,
+        )
+    if production and (
+        EXECUTION_GATEWAY.consumption_store is not CONSUMPTION_STORE
+        or EXECUTION_GATEWAY.revocations is not REVOCATIONS
+        or EXECUTION_GATEWAY.audit is not AUDIT_LOG
+        or EXECUTION_GATEWAY.policies is not POLICY_REGISTRY
+        or EXECUTION_GATEWAY.tools is not DEFAULT_TOOL_REGISTRY
+        or EXECUTION_GATEWAY.keyring is not _configured_keyring()
+        or EXECUTION_GATEWAY.subject_signing_key != os.getenv("BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY", "")
+    ):
+        raise RuntimeError("Production ExecutionGateway must use the configured keys, persistent stores, and tool registry.")
 
 
 EXTERNAL_BACKENDS = {"mock", "openai", "openai_compat", "mistral", "gemini"}
@@ -163,7 +232,7 @@ app = FastAPI(
 app.add_middleware(
     VerificationSecurityMiddleware,
     settings=SECURITY_SETTINGS,
-    protected_paths=("/verify", "/v1/verify", "/v1/verify/batch", "/demo/execute"),
+    protected_paths=("/verify", "/v1/verify", "/v1/verify/batch", "/v1/execute", "/demo/execute"),
     revocation_registry=REVOCATIONS,
 )
 
@@ -315,6 +384,17 @@ class VerifyRequest(VerifyRequestPayload):
     post_execution_state: Optional[Dict[str, Any]] = Field(default=None, exclude=True)
 
 
+class ExecuteRequestPayload(BaseModel):
+    authorization_grant: SignedAuthorizationGrant
+    signed_decision_token: SignedDecisionToken
+    tool_name: str = Field(min_length=1, max_length=128)
+    arguments: Dict[str, Any]
+    issuer: str = Field(min_length=1, max_length=128)
+    policy_version: str = Field(min_length=1, max_length=64)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 def _apply_server_trusted_context(request: VerifyRequestPayload, http_request: HTTPRequest) -> VerifyRequest:
     state = http_request.scope.get("state", {})
     trusted_context = state.get("trusted_auth_context") if isinstance(state, dict) else None
@@ -426,6 +506,10 @@ def _apply_server_trusted_context(request: VerifyRequestPayload, http_request: H
                 raise AuthorizationError("grant must bind the exact resource")
         if policy.requires_additional_approval and grant.approval_method not in policy.required_approvals:
             raise AuthorizationError("required transaction approval is missing")
+        if CONSUMPTION_STORE.is_grant_reserved(grant.grant_id):
+            raise PermissionAlreadyConsumedError("authorization grant has already been used to issue a decision")
+    except PermissionAlreadyConsumedError as exc:
+        raise HTTPException(status_code=409, detail="Authorization grant has already been consumed.") from exc
     except (AuthorizationError, PolicyUnavailable, UnknownTool, ValueError, KeyError) as exc:
         logger.info("Signed authorization grant rejected (%s)", type(exc).__name__)
         raise HTTPException(status_code=403, detail="Authorization grant or trusted policy is invalid.") from exc
@@ -1353,7 +1437,18 @@ def _issue_decision_token(request: VerifyRequest) -> Optional[SignedDecisionToke
         issued_at=now,
         expires_at=expires_at,
     )
-    return keyring.sign_decision(token, kid)
+    signed_token = keyring.sign_decision(token, kid)
+    grant = request.authorization_grant.grant
+    CONSUMPTION_STORE.reserve_grant_once(
+        grant_jti=grant.jti,
+        grant_id=grant.grant_id,
+        subject_id=grant.subject_id,
+        tenant_id=grant.tenant_id,
+        action_hash=token.action_hash,
+        expires_at=grant.expires_at,
+        request_id=token.decision_id,
+    )
+    return signed_token
 
 
 async def _verify_one(request: VerifyRequest, request_id: Optional[str] = None) -> Dict[str, Any]:
@@ -1392,6 +1487,8 @@ async def _verify_one(request: VerifyRequest, request_id: Optional[str] = None) 
     if result.get("action") == "ALLOW":
         try:
             signed_token = _issue_decision_token(request)
+        except PermissionAlreadyConsumedError:
+            raise
         except (AuthorizationError, ValueError, TypeError):
             signed_token = None
         if signed_token is not None:
@@ -1562,6 +1659,36 @@ def root() -> HTMLResponse:
         return HTMLResponse(content=INDEX_HTML)
 
 
+@app.get("/security-report")
+def security_report_page() -> HTMLResponse:
+    report_page = Path(__file__).parent / "frontend" / "security-report.html"
+    try:
+        return HTMLResponse(content=report_page.read_text(encoding="utf-8"))
+    except OSError as exc:
+        logger.error("Security report page could not be read (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Security report page is unavailable.") from exc
+
+
+@app.get("/api/security-test-results")
+def security_test_results() -> Any:
+    report_path = Path(__file__).parent / "reports" / "security_test_summary.json"
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="No local security test report is available yet.") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.error("Security test report could not be read (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Security test report is unavailable.") from exc
+    if (
+        not isinstance(report, dict)
+        or not isinstance(report.get("promptfoo"), dict)
+        or not isinstance(report.get("gateway"), dict)
+        or not isinstance(report.get("generated_at"), str)
+    ):
+        raise HTTPException(status_code=503, detail="Security test report has an invalid format.")
+    return report
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     try:
@@ -1605,13 +1732,79 @@ def readiness() -> JSONResponse:
 @app.post("/verify")
 async def verify(request: VerifyRequestPayload, http_request: HTTPRequest) -> Dict[str, Any]:
     request_id = http_request.scope.get("state", {}).get("request_id")
-    trusted_request = _apply_server_trusted_context(request, http_request)
-    return await _verify_one(trusted_request, request_id)
+    try:
+        trusted_request = _apply_server_trusted_context(request, http_request)
+        return await _verify_one(trusted_request, request_id)
+    except PermissionAlreadyConsumedError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={"error": {"code": "authorization_grant_consumed", "message": str(exc)}},
+        )
+    except sqlite3.Error as exc:
+        logger.error("Authorization consumption storage unavailable (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Authorization consumption storage is unavailable.") from exc
 
 
 @app.post("/v1/verify")
 async def verify_v1(request: VerifyRequestPayload, http_request: HTTPRequest) -> Dict[str, Any]:
     return await verify(request, http_request)
+
+
+@app.post("/v1/execute")
+async def execute_v1(payload: ExecuteRequestPayload, http_request: HTTPRequest) -> Any:
+    state = http_request.scope.get("state", {})
+    identity = state.get("subject_identity") if isinstance(state, dict) else None
+    subject_assertion = http_request.headers.get("x-hypostar-subject-assertion", "")
+    if identity is None or not subject_assertion:
+        raise HTTPException(status_code=401, detail="A valid signed subject assertion is required.")
+    token = payload.signed_decision_token.token
+    if token.subject_id != identity.subject_id or token.tenant_id != identity.tenant_id:
+        raise HTTPException(status_code=403, detail="Decision token does not match the authenticated subject.")
+    gateway = EXECUTION_GATEWAY
+    if gateway is None:
+        raise HTTPException(status_code=503, detail="No isolated execution gateway is configured.")
+    if (
+        os.getenv("BEHAVIORAL_VERIFIER_ENV", "development").lower() in {"production", "prod"}
+        and gateway.consumption_store is not CONSUMPTION_STORE
+    ):
+        raise HTTPException(status_code=503, detail="Production execution requires the persistent consumption store.")
+    execution_request = ExecutionRequest(
+        subject_assertion=subject_assertion,
+        signed_grant=payload.authorization_grant,
+        signed_decision=payload.signed_decision_token,
+        tool_name=payload.tool_name,
+        arguments=payload.arguments,
+        issuer=payload.issuer,
+        policy_version=payload.policy_version,
+    )
+    try:
+        outcome: ExecutionOutcome = await gateway.execute(execution_request)
+    except PermissionAlreadyConsumedError as exc:
+        raise HTTPException(status_code=409, detail="Decision token or grant has already been consumed.") from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=403, detail="Execution authorization failed.") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Execution authorization was revoked or expired.") from exc
+    except sqlite3.Error as exc:
+        logger.error("Execution authorization storage unavailable (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Execution authorization storage is unavailable.") from exc
+    status_code = 200
+    if outcome.status in {"DRIFT_ROLLED_BACK", "EXECUTED_REQUIRES_INVESTIGATION"}:
+        status_code = 409
+    elif outcome.status == "EXECUTION_FAILED":
+        status_code = 502
+    elif outcome.status == "EXECUTED_AUDIT_FAILURE":
+        status_code = 503
+    return JSONResponse(
+        status_code=status_code,
+        content=jsonable_encoder({
+            "status": outcome.status,
+            "executed": outcome.executed,
+            "result": outcome.result,
+            "reason": outcome.reason,
+            "compensation_status": outcome.compensation_status,
+        }),
+    )
 
 
 @app.post("/v1/verify/batch")

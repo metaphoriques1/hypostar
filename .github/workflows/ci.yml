@@ -1,0 +1,32 @@
+name: Hypostar CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project and CI tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]" pip-audit ruff
+      - name: Run pytest suite
+        run: python -m pytest -v
+      - name: Run unittest suite
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Static checks
+        run: |
+          ruff check --ignore BLE001 src/hypostar_sdk src/verifier/consumption_store.py src/verifier/execution_gateway.py src/verifier/mcp_proxy.py src/verifier/revocation.py examples benchmarks/run_promptfoo_security.py tests/test_atomic_execution_gateway.py tests/test_enforcement_boundary.py tests/test_app_ui.py
+          python -m compileall -q app.py src/hypostar_sdk src/verifier examples benchmarks tests
+      - name: Audit Python dependencies
+        run: pip-audit -r requirements.txt

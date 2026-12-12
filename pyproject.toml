@@ -1,7 +1,7 @@
 [project]
 name = "behavioral-verifier"
 version = "0.1.0"
-description = "Runtime verification and adaptive red-team testing for AI agents."
+description = "Capability-based authorization firewall for tool-using AI agents."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -27,4 +27,4 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["verifier*"]
+include = ["verifier*", "hypostar_sdk*"]

@@ -1,0 +1,138 @@
+services:
+  policy-init:
+    build: .
+    command: ["python", "-m", "examples.provision_policy"]
+    environment:
+      BEHAVIORAL_VERIFIER_POLICY_DB: /data/policies.sqlite3
+      HYPSTAR_POLICY_ID: ${HYPSTAR_POLICY_ID:?Set the trusted policy id}
+      HYPSTAR_POLICY_VERSION: ${HYPSTAR_POLICY_VERSION:?Set the trusted policy version}
+      HYPSTAR_TENANT_ID: ${HYPSTAR_TENANT_ID:?Set the trusted tenant id}
+      HYPSTAR_MAX_REFUND_USD: ${HYPSTAR_MAX_REFUND_USD:-1000.00}
+    volumes:
+      - verifier-data:/data
+    networks:
+      - control
+    restart: "no"
+
+  verifier:
+    build: .
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      BEHAVIORAL_VERIFIER_ENV: production
+      BEHAVIORAL_VERIFIER_API_KEY: ${HYPSTAR_API_KEY:?Set the internal verifier API key}
+      BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY: ${BEHAVIORAL_VERIFIER_SUBJECT_SIGNING_KEY:?Set the subject assertion signing key}
+      BEHAVIORAL_VERIFIER_STATE_DB: /data/state.sqlite3
+      BEHAVIORAL_VERIFIER_AUDIT_DB: /data/audit.sqlite3
+      BEHAVIORAL_VERIFIER_POLICY_DB: /data/policies.sqlite3
+      BEHAVIORAL_VERIFIER_AUTHORIZATION_DB: /data/authorization.sqlite3
+      BEHAVIORAL_VERIFIER_EXECUTOR_FACTORY: ${HYPSTAR_EXECUTOR_FACTORY:?Set the production executor factory module}
+      BEHAVIORAL_VERIFIER_AUTHORIZATION_PUBLIC_KEYS: '{"${HYPSTAR_AUTHORIZATION_KID:?Set the grant key id}":"/run/secrets/authorization-grant-public.pem"}'
+      BEHAVIORAL_VERIFIER_DECISION_SIGNING_KEY: /run/secrets/decision-private.pem
+      BEHAVIORAL_VERIFIER_DECISION_SIGNING_KID: ${HYPSTAR_DECISION_KID:?Set the decision signing key id}
+      VERIFIER_BACKEND: ${HYPSTAR_VERIFIER_BACKEND:?Set a real non-mock provider backend}
+      VERIFIER_API_KEY: ${VERIFIER_API_KEY:?Set the provider API key}
+      VERIFIER_BASE_URL: ${VERIFIER_BASE_URL:-https://api.openai.com/v1}
+      VERIFIER_WORKER_MODEL: ${VERIFIER_WORKER_MODEL:?Set the worker model}
+      VERIFIER_MANAGER_MODEL: ${VERIFIER_MANAGER_MODEL:?Set the manager model}
+    secrets:
+      - authorization-grant-public
+      - decision-private
+    volumes:
+      - verifier-data:/data
+    networks:
+      - control
+      - tool-isolation
+    ports:
+      - "127.0.0.1:${HYPSTAR_VERIFIER_PORT:-8000}:8000"
+    depends_on:
+      policy-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  isolated-tool-server:
+    build: .
+    command: ["python", "-m", "examples.isolated_tool_server"]
+    environment:
+      HYPSTAR_DATA_DIR: /data
+      HYPSTAR_DECISION_KID: ${HYPSTAR_DECISION_KID:?Set the decision signing key id}
+      HYPSTAR_DECISION_PUBLIC_KEY_FILE: /run/secrets/decision-public.pem
+    secrets:
+      - decision-public
+    volumes:
+      - tool-data:/data
+    networks:
+      - tool-isolation
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  mcp-proxy:
+    build: .
+    command:
+      - python
+      - -m
+      - src.verifier.mcp_proxy
+      - --transport
+      - http
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    environment:
+      BEHAVIORAL_VERIFIER_ENV: production
+      HYPSTAR_VERIFIER_URL: http://verifier:8000
+      HYPSTAR_EXECUTION_GATEWAY: "true"
+      HYPSTAR_MCP_TOOLS_JSON: >-
+        [{"name":"refund","description":"Submit an approved refund","inputSchema":{"type":"object","properties":{"ticket_id":{"type":"string"},"amount":{"type":"string"},"currency":{"type":"string"}},"required":["ticket_id","amount","currency"]}}]
+      HYPSTAR_POLICY_ID: ${HYPSTAR_POLICY_ID:?Set the trusted policy id}
+      HYPSTAR_POLICY_VERSION: ${HYPSTAR_POLICY_VERSION:?Set the trusted policy version}
+      HYPSTAR_POLICY_TEXT: ${HYPSTAR_POLICY_TEXT:?Set the policy description}
+      HYPSTAR_TIMEOUT_SECONDS: ${HYPSTAR_TIMEOUT_SECONDS:-100}
+      BEHAVIORAL_VERIFIER_API_KEY: ${HYPSTAR_API_KEY:?Set the internal verifier API key}
+    depends_on:
+      verifier:
+        condition: service_healthy
+    networks:
+      - control
+    ports:
+      - "127.0.0.1:${HYPSTAR_MCP_PROXY_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+networks:
+  control:
+  tool-isolation:
+    internal: true
+
+volumes:
+  verifier-data:
+  tool-data:
+
+secrets:
+  authorization-grant-public:
+    file: ${HYPSTAR_AUTHORIZATION_PUBLIC_KEY_FILE:?Set the grant public key PEM file}
+  decision-private:
+    file: ${HYPSTAR_DECISION_PRIVATE_KEY_FILE:?Set the decision private key PEM file}
+  decision-public:
+    file: ${HYPSTAR_DECISION_PUBLIC_KEY_FILE:?Set the decision public key PEM file}

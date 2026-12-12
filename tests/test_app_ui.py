@@ -39,6 +39,15 @@ def test_root_page_contains_form():
     assert "json.stringify(data" not in content
 
 
+def test_security_report_page_exposes_local_test_dashboard():
+    response = client.get("/security-report")
+    assert response.status_code == 200
+    content = response.text
+    assert "Promptfoo scenarios" in content
+    assert "Execution gateway checks" in content
+    assert "/api/security-test-results" in content
+
+
 def test_openapi_does_not_expose_auth_context_as_a_client_field():
     response = client.get("/openapi.json")
     assert response.status_code == 200

@@ -155,7 +155,23 @@ uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 Open `http://127.0.0.1:8000` for the web verification console (or `/docs` in non-production environments).
 
-### 2. External LLM Backends
+#### 1A. Three-Scenario Authorization Demo
+
+Run a reproducible local demonstration of the execution boundary:
+
+```bash
+python -m examples.three_scenario_demo
+```
+
+It exercises the existing `ExecutionGateway`, Ed25519 grant/decision signing, tenant-scoped policy registry, and one-use replay store in three isolated cases:
+
+1. A €10,000 transfer is blocked by the €1,000 policy ceiling; the tool handler is not called.
+2. A €1,000 transfer with a valid signed CFO grant is executed once by the local test executor.
+3. An approved €1,000 transfer is changed to €10,000 after authorization; the action-hash check blocks it before the tool handler is called.
+
+This is a local simulation only. It does not connect to a bank, move money, or demonstrate production deployment. Each case uses temporary local SQLite databases and ephemeral signing keys.
+
+## 2. External LLM Backends
 Supported values for `VERIFIER_BACKEND`: `mock`, `openai`, `openai_compat`, `mistral`, `gemini`, `local` (HuggingFace `Qwen/Qwen2.5-1.5B-Instruct`).
 
 ```bash
